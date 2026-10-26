@@ -1,9 +1,8 @@
 # System Doctor — Architecture
 
-**Status:** Phase 0 conditionally approved. Revisions required by the review are
-applied; a **lifecycle and budget feasibility spike** is authorised. Nothing else
-is implemented beyond the marked prototype baseline (see §1.3 and
-[`docs/PROGRESS.md`](docs/PROGRESS.md)).
+**Status:** Phase 0 approved with revisions. The **lifecycle and budget
+feasibility spike passed** (see §17.2 and
+[`docs/PROGRESS.md`](docs/PROGRESS.md)); the rest of Phase 1 is not started.
 
 System Doctor observes a machine continuously, explains abnormal behaviour from
 measurable evidence, and — only with explicit, scoped permission — performs a
@@ -156,6 +155,11 @@ Rules of the state machine:
 4. **Sleep/resume is a first-class event.** A tick gap larger than
    `3 × interval` is recorded as a gap; windows never span a gap, and rate-based
    metrics restart their baselines (§5.3).
+
+Measured on the spike build: close → window destroyed and all six WebView2
+processes gone in **343–424 ms**; reopen **621–651 ms**; explicit Quit **526 ms**
+with exit code 0. A second launch does not create a second window (single page
+target, second process exits).
 5. **Autostart is off by default** and, when enabled later, starts in Background
    without stealing focus.
 6. **OS shutdown is never blocked.** The exit-request guard applies to a
@@ -721,8 +725,9 @@ configuration that matters for the < 1 % target. The foreground number is
 reported separately and is dominated by WebView2; it is not allowed to hide
 inside an average.
 
-Method: release build, same machine, three runs, report median and p95; record OS
-build, CPU, RAM, power plan and interval with every published number. The harness
+Method: release build, same machine, at least three runs, report median, range
+and p95; record OS build, CPU, RAM, power plan and interval with every published
+number. A single run over budget is published as a miss, never averaged away. The harness
 asserts that no `msedgewebview2.exe` descendant exists before it starts timing —
 a background measurement that silently includes a renderer is worse than no
 measurement. I/O is read from Windows process I/O counters, not inferred from DB
@@ -756,7 +761,7 @@ not before.
 
 | # | Risk | Impact | Mitigation | Gate |
 |---|---|---|---|---|
-| 1 | WebView2 does not release memory when the window is destroyed | Background budget missed | Measure process tree after close; require zero `msedgewebview2.exe`; if it persists, investigate Tauri/WebView2 version before proceeding | Phase 1 budget test |
+| 1 | WebView2 does not release memory when the window is destroyed | Background budget missed | **Spike verified release in 343–424 ms, zero processes.** Re-check after any Tauri/WebView2 upgrade | Phase 1 budget test |
 | 2 | Tauri tray/event-loop bugs on Windows | No background mode | Pin current Tauri + tray-icon; test close/reopen/quit 20×; allow explicit Quit path | Phase 1 lifecycle test |
 | 3 | SQLite writes cause I/O spikes on low-end machines | Perceived slowdown, SSD wear | Batch 15 s, WAL, measure bytes/day; escalate to rollups if > 25 MB/day | Phase 1 measurement |
 | 4 | Rule false positives on dev/virtualised machines | Loss of trust | Sustained windows, gap splitting, confidence basis, visible evidence, per-rule disable, feedback captured in audit | Phase 2 |
@@ -824,7 +829,10 @@ noting them explicitly rather than silently: the tray-resident single process
 
 ---
 
-## 17. Phase 1 scope (for approval, not started)
+## 17. Phase 1 scope (spike done; remainder awaiting authorisation)
+
+The lifecycle/budget spike verified item 1 and the resource targets (§17.2).
+The remaining work:
 
 1. Tray-resident lifecycle: close destroys the window, sampling continues, quit
    stops cleanly; single instance.
@@ -845,9 +853,9 @@ autostart, GPU/thermal sensors, macOS/Linux.
 
 Each step ends with a measurement or a test, not a demo.
 
-1. **Lifecycle spike** — tray, destroy-on-close, single instance, then measure
-   WebView2 exit and closed-window RSS/CPU. This is the go/no-go for the
-   background budget, so it happens before the store is written.
+1. **Lifecycle spike** — **done (§17.2).** Tray, destroy-on-close, single
+   instance, WebView2 exit and closed-window RSS/CPU all measured before the
+   store is written.
 2. **Store** — migration 1, writer thread, batching, retention, restart,
    corruption recovery.
 3. **Platform crate** — move the collector, add contract tests.
@@ -857,6 +865,27 @@ Each step ends with a measurement or a test, not a demo.
 7. **Dashboard** — history from SQLite, process panel, tray controls, evidence.
 8. **Evidence of cost** — `measure-bg.ps1`, soak run, Windows CI; publish numbers.
 
-If step 1 fails the budget, the design changes before any of steps 2–8 are
-built. That ordering is deliberate: persistence and UI work are worthless if the
-background footprint cannot be met.
+Step 1 passed, so steps 2–8 stand as written. The remaining risk is not the tray
+model; it is whether the store and rule expansion fit inside the measured
+headroom.
+
+### 17.2 Spike result (verified)
+
+| Measurement | Result |
+|---|---|
+| Startup → dashboard | 725–765 ms |
+| Close → 0 WebView2 processes | 343–424 ms (first 374) |
+| Sampling while closed | 4 → 19 samples over 11 s |
+| Reopen | 621–651 ms |
+| Explicit Quit | 526 ms, exit 0 |
+| Background CPU (604.6 s) | 0.041 % one core / 0.0034 % total |
+| Background private memory | 10.39 MB p95 |
+| Background write I/O | 0 bytes |
+| Foreground tree CPU (5 × 120 s) | 2.02 % median, 1.92–3.05 % range |
+| Foreground tree memory | 187–195 MB p95 |
+| Sampler tick | 622–633 µs avg, 1.3–2.7 ms peak |
+
+Ten close/reopen cycles passed with no duplicate window and no orphan process.
+The background budget passes with margin. Foreground is **4 / 5 runs**: one run
+reached 3.05 % against the 3 % target and is recorded as a miss, not averaged
+away. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.2.

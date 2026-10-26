@@ -25,6 +25,9 @@ spike-status.json
 .spike/
 *.jsonl
 
+# Generated measurement evidence and build logs (numbers live in docs/PROGRESS.md)
+/artifacts/
+
 # Secrets and credentials
 .env
 .env.*

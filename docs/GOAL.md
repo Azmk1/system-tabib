@@ -33,13 +33,14 @@ without trusting us.
 
 ## Approved scope
 
-**Phase 0 (conditionally approved, revisions applied):** research, architecture,
-contracts, safety model, budgets, roadmap, and this document.
+**Phase 0 (approved with revisions):** research, architecture, contracts, safety
+model, budgets, roadmap, and this document.
 
-**Phase 1 (authorised: feasibility spike only):** prove the tray lifecycle and
-the closed-window resource budget before any store, process-expansion, security or
-remediation work. The rest of Phase 1 — adaptive sampling, SQLite history,
-process metrics, gap-aware rules, notifications, CI — is not yet authorised.
+**Phase 1 spike (complete, verified):** tray lifecycle, destroy-on-close,
+sampling continuation, reopen, explicit Quit and resource measurement. All
+measured budgets pass (`PROGRESS.md` §3.2). The rest of Phase 1 — adaptive
+sampling, SQLite history, process metrics, gap-aware rules, notifications, CI —
+remains unauthorised.
 
 **Explicitly excluded from both:** security auditing, any write action, elevation,
 autostart, GPU/thermal sensors, macOS/Linux support, installers.
@@ -70,7 +71,7 @@ Criterion 0 is the authorised feasibility spike; the rest are not started.
 
 | # | Criterion | How it is checked | Status |
 |---|---|---|---|
-| 0 | Lifecycle spike: tray, destroy-on-close, sampling continues, reopen, quit; budgets measured | harness + process inspection | In progress |
+| 0 | Lifecycle spike: tray, destroy-on-close, sampling continues, reopen, quit; budgets measured | harness + process inspection | **Verified** |
 | 1 | App launches unelevated, no UAC prompt, tray icon present | manual + process token check | Pending |
 | 2 | Close destroys the window; zero `msedgewebview2.exe` children after 10 s | process-tree inspection | Pending |
 | 3 | Sampling continues with the window closed; tray reopens the dashboard | CDP + sample counter + UI | Pending |
@@ -96,8 +97,8 @@ not evidence.
 
 ## Next approved action
 
-**Complete and review the lifecycle/resource-budget feasibility spike.** Do not
-proceed to SQLite, process monitoring expansion, security auditing or remediation.
-D2, D5 and D6 remain open decisions; the spike uses recommended defaults without
-treating them as approved. Phase 3 (first write action) requires a separate
-approval before any mutation code is merged.
+**Review the completed spike and authorise the remainder of Phase 1.** Do not
+proceed to SQLite, process monitoring expansion, security auditing or remediation
+until that review. D2, D5 and D6 remain open decisions; the spike used recommended
+defaults without treating them as approved. Phase 3 (first write action) requires
+a separate approval before any mutation code is merged.

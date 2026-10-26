@@ -272,6 +272,10 @@ browser runtime; reopening rebuilds the view from Rust state. A crash of the app
 stops monitoring (visible via the tray icon), and quitting stops it by design.
 A true always-on service remains a different product.
 
+**Verified in the Phase 1 spike:** close released all six WebView2 processes in
+343–424 ms, background cost was 0.041 % of one core / 10.4 MB private, reopen took
+621–651 ms, and Quit exited in 526 ms with code 0. Ten cycles, no orphans.
+
 **Rejected:** hide-to-tray (WebView2 stays resident and can be throttled), split
 daemon (complexity with no capability gain), Windows service (privileged,
 always-on, hostile to a monitoring tool).
@@ -581,3 +585,27 @@ the user exports and explicitly clears. No automatic deletion of audit rows.
 **Consequences.** Disk use is bounded for both stores, and the system prefers
 refusing an action over losing its record. A user who fills the audit cap must
 export or clear before acting again; read-only monitoring is unaffected.
+
+---
+
+## ADR-035 — Lifecycle measurement addresses the Tauri window by class
+
+**Context.** The first harness called `.NET Process.CloseMainWindow()`. On this
+build `MainWindowHandle` resolved to the single-instance plugin's hidden window
+(`dev.systemdoctor.desktop-sic`), so `WM_CLOSE` never reached the dashboard and
+the test silently measured nothing. Two further harness errors produced a fake
+0.000 % CPU figure (`Math.Max(int, double)` truncation) and counted the reopened
+window as a WebView leak.
+
+**Decision.** Lifecycle tests enumerate top-level windows, match the visible
+`Tauri Window` class, and post `WM_CLOSE` to that handle. CPU comes from
+`Win32_Process.UserModeTime + KernelModeTime` with explicit `double` arithmetic.
+Process I/O is reported as **total I/O (including IPC)**, not disk I/O, and the
+closed-window configuration is sampled before reopening.
+
+**Consequences.** Close/reopen results are trustworthy and the background write
+figure is a true zero. Foreground `WriteTransferCount` (~8 KB/s) was confirmed to
+be IPC, not disk: over a 120 s run the host counter rose ~0.94 MB while the
+WebView2 profile directory shrank by 647 bytes. A future store measurement needs
+a disk-specific counter or data-directory growth rather than `WriteTransferCount`;
+until then the number is an upper bound.

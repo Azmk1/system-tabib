@@ -48,10 +48,19 @@ enough to leave running.
 
 Scope:
 
-**Authorised first step (feasibility spike, in progress):** tray creation, close
-→ destroy WebView2 → sampling continues, reopen, explicit Quit, and closed-window
-resource measurement. No store, process expansion, security or remediation work
-until the spike is reviewed.
+**Spike result (verified, 2026-10-26):** tray present and resident; close destroys
+the dashboard and **all 6 WebView2 processes in 343–424 ms** while sampling
+continues (4 → 19 samples closed); reopen 621–651 ms; explicit Quit 526 ms with
+exit code 0. Background 10-min: **0.041 % of one core, 10.4 MB private, 0 bytes
+written, 0 WebView2 processes**. Foreground tree: median 2.02 % one core,
+187–195 MB — **one of five runs measured 3.05 % and missed the 3 % target**.
+Background budgets pass; foreground is marginal. Evidence: `docs/PROGRESS.md`
+§3.2.
+
+No store, process expansion, security or remediation work is authorised until
+the spike is reviewed.
+
+**Remaining Phase 1 (not started):**
 
 Scope:
 
@@ -73,8 +82,10 @@ Scope:
 
 1. With the dashboard closed at 1 s: ≤ 1 % of one core (10-min mean) and
    ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
+   **Verified by the spike: 0.041 %, 10.4 MB, zero processes.**
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
-   quit completes in < 2 s.
+   quit completes in < 2 s. **10 cycles verified; 20-cycle run still due with the
+   store attached.**
 3. History survives restart; rows older than 24 h are gone within 5 min; DB
    ≤ 25 MB/day; p95 tick < 5 ms with process sampling.
 4. A single-sample spike and a sleep/resume gap each produce no finding; tests

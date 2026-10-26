@@ -28,8 +28,8 @@ export default function App() {
       )}
 
       <footer className="footer">
-        <span>System Doctor · Phase 1 · read-only</span>
-        <span>no remediation · no persistence · no network</span>
+        <span>System Doctor · Phase 1 lifecycle spike · read-only</span>
+        <span>close → tray · quit stops monitoring · no network</span>
       </footer>
     </div>
   );

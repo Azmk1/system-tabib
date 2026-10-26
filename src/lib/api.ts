@@ -28,6 +28,14 @@ export async function fetchDashboard(): Promise<DashboardState> {
   return invoke<DashboardState>('get_dashboard_state');
 }
 
+/** Explicit quit: stops sampling and exits. Closing the window does not. */
+export async function quitApp(): Promise<void> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  await invoke('quit_app');
+}
+
 /** Returns the interval the engine actually applied (it clamps). */
 export async function setSamplingInterval(intervalMs: number): Promise<number> {
   if (!isDesktopShell()) {

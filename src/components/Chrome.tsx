@@ -1,3 +1,4 @@
+import { quitApp } from '../lib/api';
 import { formatDuration } from '../lib/format';
 import type { DashboardState } from '../lib/types';
 
@@ -29,6 +30,14 @@ export function TopBar({ state }: { state: DashboardState | null }) {
           <span className="status-pill__dot" aria-hidden="true" />
           {status.replace('_', ' ')}
         </span>
+        <button
+          className="topbar__quit"
+          type="button"
+          title="Stop monitoring and exit. Closing the window keeps monitoring in the tray."
+          onClick={() => void quitApp()}
+        >
+          Quit
+        </button>
       </div>
     </header>
   );
