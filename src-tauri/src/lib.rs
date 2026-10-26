@@ -193,7 +193,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 /// `spike:` harness instrumentation. Writes sample count / window state to a
 /// file only when `SYSTEM_DOCTOR_SPIKE_STATUS` names one. It is absent from
-/// normal runs and will be removed when the Phase 1 store lands.
+/// normal runs; remove it or replace it with a trace sink before release
+/// hardening.
 fn start_spike_status(app: &AppHandle) {
     let Ok(path) = std::env::var("SYSTEM_DOCTOR_SPIKE_STATUS") else {
         return;

@@ -747,12 +747,14 @@ measurement. I/O is read from Windows process I/O counters, not inferred from DB
 size. Any budget miss is published with the phase result, not tuned away by
 changing the window length.
 
-**Store-inclusive measurement (2026-10-26, 603.8 s):** 0.047 % of one core,
-0.0039 % of total, 11.86 MB private, 1.10 MB written (~157 MB/day), 0 WebView2.
-Foreground with 2 s presentation: 1.688–1.716 % (three runs). Store flush:
-243 µs p50 / 441 µs p95 standalone; 848 µs average / 1.38 ms peak in the app.
-DB size is the miss: **52.6 MB/day benchmark, 64.1 MB/day extrapolated from 624
-real rows**, against the 25 MB/day target. The 64 MiB page cap is the hard bound.
+**Store-inclusive measurement (2026-10-26, committed release build, 604.0 s):**
+0.103 % of one core, 0.0086 % of total, 11.24 MB private, 1.10 MB written
+(~157 MB/day), 0 WebView2. An earlier 603.8 s store build measured 0.047 % /
+11.86 MB; both pass and both remain in the record. Foreground with 2 s
+presentation: 1.688–1.716 % (three runs). Store flush: 243 µs p50 / 441 µs p95
+standalone; 848 µs average / 1.38 ms peak in the app. DB size is the miss:
+**52.6 MB/day benchmark, 64.1 MB/day extrapolated from 624 real rows**, against
+the 25 MB/day target. The 64 MiB page cap is the hard bound.
 
 ---
 
@@ -907,8 +909,8 @@ away. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.2.
 | Measurement | Result |
 |---|---|
 | 20-cycle soak with store | 20/20; close 343–433 ms; reopen 446–654 ms; quit 531 ms, exit 0 |
-| Background, 603.8 s | 0.047 % one core / 0.0039 % total; 11.86 MB; 0 WebView2 |
-| Process writes | 1.10 MB / 603.8 s (~157 MB/day) |
+| Background, final build, 604.0 s | 0.103 % one core / 0.0086 % total; 11.24 MB; 0 WebView2 |
+| Process writes | 1.10 MB / 604.0 s (~157 MB/day) |
 | DB after checkpoint | 462 848 B for 624 rows (~742 B/row) |
 | Projected 24 h DB at 1 s | **~64.1 MB** (benchmark: 52.6 MB) vs 25 MB target — **miss** |
 | Store flush | 243 µs p50 / 441 µs p95 standalone; 848 µs avg / 1.38 ms peak in app |

@@ -33,8 +33,8 @@ remediation remain absent. `docs/PROGRESS.md` §2–3 tracks the evidence.
   from the writer snapshot. Corruption is preserved, not deleted.
 - Three conservative sustained-window rules with evidence, confidence and a
   health score. A single spike cannot produce a finding.
-- Measured background cost with persistence: 0.047 % of one core, 11.9 MB private,
-  zero WebView2 processes; foreground 1.69–1.72 % with 2 s presentation.
+- Measured background cost with persistence: 0.103 % of one core, 11.24 MB
+  private, zero WebView2 processes; foreground 1.69–1.72 % with 2 s presentation.
 - Store latency 243 µs p50 / 441 µs p95 per 32-row batch; queue 64, zero dropped
   in the instrumented run.
 
@@ -120,9 +120,9 @@ scripts/                  build, inspection and measurement tooling
 
 | Metric | Background (window closed) | Foreground (window open, 2 s UI) |
 |---|---|---|
-| CPU, one core | **0.047 %** | 1.70 % median (1.688–1.716 %) |
-| CPU, total system (12 threads) | 0.0039 % | 0.142 % |
-| Private memory | **11.86 MB** | 11.2 MB host / 189–193 MB tree |
+| CPU, one core | **0.103 %** | 1.70 % median (1.688–1.716 %) |
+| CPU, total system (12 threads) | 0.0086 % | 0.142 % |
+| Private memory | **11.24 MB** | 11.2 MB host / 189–193 MB tree |
 | Write I/O | ~157 MB/day (SQLite) | IPC + SQLite; not a disk budget |
 | WebView2 processes | **0** | 6 |
 | Store flush | 243 µs p50 / 441 µs p95 (32 rows) | 848 µs avg / 1.38 ms peak |
@@ -132,11 +132,13 @@ scripts/                  build, inspection and measurement tooling
 | Explicit Quit | 531 ms, exit 0 | — |
 | Binary | 4.4 MB, frontend 75 kB gzipped | — |
 
-Background measured over 603.8 s; foreground over six 120 s runs (three at 1 s UI,
-three at 2 s UI), at a 1 s sample interval on an i5-10500H, Balanced power plan.
-The 2 s presentation runs are the shipped configuration. The old 1 s spike's
-single 3.05 % run was not reproduced in six store-build runs and remains published
-as an unexplained miss. DB size exceeds its target; see
+Background measured over 604 s on the committed binary; an earlier 603.8 s store
+build measured 0.047 % / 11.86 MB, and both are retained in the record. Foreground
+over six 120 s runs (three at 1 s UI, three at 2 s UI), at a 1 s sample interval on
+an i5-10500H, Balanced power plan. The 2 s presentation runs are the shipped
+configuration. The old 1 s spike's single 3.05 % run was not reproduced in six
+store-build runs and remains published as an unexplained miss. DB size exceeds its
+target; see
 [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.3.
 Budgets and methods: [`ARCHITECTURE.md`](ARCHITECTURE.md) §13.
 

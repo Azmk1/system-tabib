@@ -70,8 +70,8 @@ expansion, notifications and the remaining rule work are still not authorised.
   row/page caps, restart recovery, chart from the writer snapshot.
 - Platform extraction: `SysCollector` in `doctor-platform`, core free of
   `sysinfo`, real-counter contract tests preserved.
-- 20-cycle lifecycle soak, 603.8 s background run, six foreground runs, queue and
-  flush-latency measurement.
+- 20-cycle lifecycle soak, 604 s background run on the final binary, six
+  foreground runs, queue and flush-latency measurement.
 
 **Remaining Phase 1 (not authorised / partial):**
 
@@ -89,7 +89,8 @@ expansion, notifications and the remaining rule work are still not authorised.
 
 1. With the dashboard closed at 1 s: ≤ 1 % of one core (10-min mean) and
    ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
-   **Verified with the store: 0.047 %, 11.86 MB, zero processes over 603.8 s.**
+   **Verified with the store: 0.103 %, 11.24 MB, zero processes over 604 s.**
+   An earlier 603.8 s store build measured 0.047 % / 11.86 MB; both pass.
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
    quit completes in < 2 s. **Verified: 20/20, 343–433 ms close, 531 ms quit,
    exit 0, no WebView2 survivors.**

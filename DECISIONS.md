@@ -279,8 +279,9 @@ A true always-on service remains a different product.
 343–424 ms, background cost was 0.041 % of one core / 10.4 MB private, reopen took
 621–651 ms, and Quit exited in 526 ms with code 0. Ten cycles, no orphans. The
 store build repeated this over **20/20 cycles** (close 343–433 ms, reopen
-446–654 ms, Quit 531 ms, exit 0, zero WebView2 survivors) at 0.047 % of one core /
-11.86 MB private.
+446–654 ms, Quit 531 ms, exit 0, zero WebView2 survivors). The final committed
+binary measured 0.103 % of one core / 11.24 MB private over 604 s; the earlier
+store build measured 0.047 % / 11.86 MB over 603.8 s. Both pass.
 
 **Rejected:** hide-to-tray (WebView2 stays resident and can be throttled), split
 daemon (complexity with no capability gain), Windows service (privileged,

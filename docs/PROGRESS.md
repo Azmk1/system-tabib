@@ -17,8 +17,8 @@ plugin 2.5.4, Balanced power plan. The app and the measuring shell ran
 **unelevated** (`IsInRole(Administrator) = false`, no UAC prompt).
 
 Repository: `C:\Users\azmrk\Documents\GitHub\something`. Phase 0 is
-`c597a22`; the reviewed lifecycle spike is `aafd10e`; this increment is committed
-with the documentation and tests after the final checks.
+`c597a22`; the reviewed lifecycle spike is `aafd10e`; this increment is
+`bb50404` (with a documentation-only addendum for the final background run).
 
 ---
 
@@ -78,8 +78,8 @@ remaining rule work are still outside this increment.
 | 2 | Close destroys window; zero WebView2 children | **Verified** — 343–433 ms across 20 cycles, 0 `msedgewebview2.exe` |
 | 3 | Sampling continues with the window closed | **Verified** — 4 → 19 samples while closed; `windowOpen=false` |
 | 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 531 ms, exit code 0, 0 WebView2 processes |
-| 5 | Background CPU ≤ 1 % of one core | **Verified with store** — 0.047 % one core, 0.0039 % of total system |
-| 6 | Background private memory ≤ 100 MB | **Verified with store** — 11.86 MB p95 |
+| 5 | Background CPU ≤ 1 % of one core | **Verified with store** — 0.103 % one core, 0.0086 % of total system on the final binary |
+| 6 | Background private memory ≤ 100 MB | **Verified with store** — 11.24 MB p95 on the final binary |
 | 7 | Real CPU/RAM/disk/process readings match | **Partial** — CPU/RAM/disk verified; process metrics absent |
 | 8 | 24 h history survives restart; chart reads from the store | **Verified** — store integration tests; chart snapshot restored on open (§3.3) |
 | 9 | Retention and hard caps | **Verified** — time boundary, 120 k row cap and 64 MiB page cap tested |
@@ -285,24 +285,27 @@ added.
 The second launch still exits; no duplicate page target was recorded. A physical
 tray-menu click remains untested (same `show_dashboard` / `app.exit` paths).
 
-### Background with persistence, 603.8 s
+### Background with persistence, final binary, 604.0 s
 
 | Metric | Result | Budget |
 |---|---|---|
-| CPU, one core | **0.047 %** | < 1 % |
-| CPU, total system | **0.0039 %** | report |
-| Private memory p95 / max | **11.86 / 11.93 MB** | < 100 MB |
-| Working set p95 | 34.71 MB | report |
-| Process-tree memory p95 | 11.86 MB | — |
+| CPU, one core | **0.103 %** | < 1 % |
+| CPU, total system | **0.0086 %** | report |
+| Private memory p95 / max | **11.24 / 11.24 MB** | < 100 MB |
+| Working set p95 | 32.55 MB | report |
+| Process-tree memory p95 | 11.24 MB | — |
 | WebView2 processes | **0** | 0 |
 | Process write I/O | **1 100 040 B** (~157 MB/day) | < 250 MB/day |
 | Database after checkpoint | 462 848 B for 624 rows | — |
 | Samples | 4 → 622 (delta 618) | continuous |
-| Reopen after 10 min | 631 ms | — |
+| Reopen after 10 min | 655 ms | — |
 
-The CPU increase from the spike baseline (0.041 % → 0.047 %) is the store writer;
-it remains 21× under budget. Memory rose 10.39 → 11.86 MB, still 8.4× under.
-The process I/O counter now reflects real SQLite WAL/checkpoint writes, not IPC.
+This run is on the committed binary (`artifacts/bg-final-commit.json`); the
+20-cycle result is `artifacts/spike-lifecycle-final-20.json`. An earlier 603.8 s
+store build measured 0.047 % / 11.86 MB; both remain in the record and both pass.
+The final value is still 9.7× under the CPU budget and 8.9× under the memory
+budget. The process I/O counter now reflects real SQLite WAL/checkpoint writes,
+not IPC.
 
 ### Foreground: 1 s vs 2 s presentation
 
@@ -333,7 +336,7 @@ old 3.054 % outlier was not reproduced against the store build (six runs,
   **25 MB/day** target by ~2.1–2.6×. The 64 MiB hard cap is therefore the
   effective bound; at 500 ms the cap is reached before 24 h, and the UI reports
   the shorter effective window. This is a **failed budget**, not a hidden one.
-- **Writes**: 1.10 MB over 603.8 s = ~157 MB/day, under 250 MB/day. WAL
+- **Writes**: 1.10 MB over 604.0 s = ~157 MB/day, under 250 MB/day. WAL
   amplification is why writes are ~2.4× the checked-point file growth.
 
 ### Verification executed
@@ -343,8 +346,9 @@ old 3.054 % outlier was not reproduced against the store build (six runs,
   unavailable path, writer shutdown flush, backwards-clock rejection, gap
   recording, queue saturation, concurrent reader during writes, chart span.
 - Platform: real CPU/memory/disk contract and sampler start/stop.
-- App: 20-cycle soak; 603.8 s background; six foreground runs; short instrumented
-  queue run; `store_report` after quit; restart check with an existing 41-row
+- App: 20-cycle soak; 604.0 s background on the final binary; six foreground
+  runs; short instrumented queue run; `store_report` after quit; restart check
+  with an existing 41-row
   database (engine showed 41 history rows and 51 sparkline points after ten live
   samples, proving the restored portion was rendered).
 
