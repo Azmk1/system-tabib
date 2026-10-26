@@ -1,0 +1,583 @@
+# Architecture Decisions
+
+Format: context → decision → consequences. Each entry records what was rejected,
+because "why not" is the part that gets lost.
+
+---
+
+## ADR-001 — Tauri 2 instead of Electron
+
+**Context.** A desktop shell is needed for a local-first app that must feel native
+and stay light. Electron bundles Chromium (~150 MB install, 80–150 MB idle RSS
+before any app code); Tauri uses the OS webview (WebView2 / WKWebView / WebKitGTK)
+and a Rust core (~3–10 MB binary, tens of MB RSS).
+
+**Decision.** Tauri 2.12. Verified present here: WebView2 156, MSVC 2022 Build
+Tools, Rust 1.98. The tray is a core feature (`tray-icon`); notifications,
+autostart and single-instance use the official plugins (2.6.x, 2.7.x, 2.5.x at
+the time of writing, to be pinned in `Cargo.lock`).
+
+**Consequences.** Much smaller footprint and a real Rust backend. The cost is
+platform webview variance (three engines instead of one) and WebView2 depending on
+an OS component; both are acceptable for a monitoring tool and testable per OS.
+Tauri 2's capability system also gives a precise permission boundary for free.
+
+---
+
+## ADR-002 — `sysinfo` as the Phase 1 sensor source
+
+**Context.** CPU, memory and disk numbers are required on three platforms. Writing
+Win32/IOKit/procfs plumbing for basic counters would be weeks of work for no
+product benefit. `sysinfo` 0.39.6 is MIT, actively maintained, and reads native
+counters on all three targets.
+
+**Decision.** Use it, with `default-features = false` and only `system` + `disk`.
+
+**Consequences.** CPU percentages are deltas between refreshes (so the first tick
+is not trustworthy — the sampler waits one interval before collecting). GPU,
+temperatures and fans are **not** covered; that is Phase 4's problem, isolated
+behind the same `MetricSample` boundary. MIT is compatible with this project's MIT
+licence; no notice obligations beyond attribution.
+
+**Rejected:** hand-written Win32/PDH code (maintenance burden, three platforms),
+`heim` (unmaintained), `systemstat` (thinner cross-platform coverage).
+
+---
+
+## ADR-003 — No SQLite in Phase 1
+
+**Status: superseded by ADR-018.** The product now requires a 24-hour history that
+survives restart, so Phase 1 includes SQLite.
+
+**Context.** Historical metrics are a long-term requirement, but Phase 1 asks for a
+small bounded in-memory history.
+
+**Decision.** Ship a bounded ring buffer (`Vec` with front eviction, capacity
+30–3600) and no database. `rusqlite` is deferred to Phase 2 where retention,
+migration and write batching get designed together.
+
+**Consequences.** Zero disk I/O, zero migration surface, and a smaller binary now.
+History is lost on exit — stated openly in the UI ("no persistence"). The ring is
+bounded by construction, so a long session cannot leak memory.
+
+---
+
+## ADR-004 — No async runtime, no `tokio` dependency
+
+**Context.** Tauri brings its own runtime for IPC, but sampling is a periodic
+blocking task: refresh counters, evaluate rules, publish.
+
+**Decision.** One dedicated OS thread with a condvar for waiting. Rules run
+synchronously.
+
+**Consequences.** No extra dependency, no `Send` gymnastics, no executor
+starvation, and shutdown is provably ordered. The cost is one thread (a few MB of
+stack reserve) — cheaper than a runtime for this workload. `tokio` remains
+available transitively through Tauri if a future feature genuinely needs it.
+
+---
+
+## ADR-005 — Interruptible wait instead of `sleep`
+
+**Context.** With a 30 s interval, `thread::sleep` would delay both a shutdown and
+an interval change by up to 30 s.
+
+**Decision.** A `Mutex<ControlState> + Condvar` pair with a `wait_timeout`. Stop and
+interval-change both notify; the loop re-checks its state.
+
+**Consequences.** Shutdown is immediate (asserted by a test: a 30 s-interval monitor
+stops in < 2 s), interval changes apply at once, and there is no polling to wake up.
+
+---
+
+## ADR-006 — Sustained windows, not instantaneous thresholds
+
+**Context.** A single 100% CPU sample is normal (a build, a game loading, a virus
+scanner). Reporting it as a bottleneck is the classic false positive that teaches
+users to ignore a diagnostics tool.
+
+**Decision.** Every utilisation rule requires (a) at least 6 samples, (b) at least
+the full window of elapsed time, and (c) ≥ 80% of samples above threshold. Disk
+capacity is the exception: it is a direct measurement, not a rate.
+
+**Consequences.** Findings appear seconds later than a naive threshold would — by
+design. A slow (5 s) sampling interval widens the window instead of silently
+disabling the rule, so behaviour stays honest at every configurable interval. Tests
+cover spike rejection, sustained detection, escalation, and slow-interval windows.
+
+---
+
+## ADR-007 — Health score with fixed, published penalties
+
+**Context.** A dashboard needs one headline number, but an unexplained score is
+exactly the kind of black box this project rejects.
+
+**Decision.** `score = 100 − Σ(critical 25, warning 10, info 0)`, floored at 0, with
+the formula printed in the UI. Status is derived from the worst finding, and a
+history shorter than the minimum window reports `warming_up`, never `healthy`.
+
+**Consequences.** Deterministic and explainable. The weights are a product
+judgement, not a measurement; they are a single constant if users disagree. Two
+findings can drop the score to 50, which is intended (two real problems).
+
+---
+
+## ADR-008 — No charting library; hand-rolled SVG
+
+**Context.** One gauge, two sparklines, one meter, one bar strip.
+
+**Decision.** ~90 lines of SVG components in `src/components/charts.tsx`. No
+Recharts/Chart.js/D3.
+
+**Consequences.** The entire frontend ships at 238 kB JS / 17.5 kB CSS (74 kB / 4.4 kB
+gzipped), almost all of it React. Charts use fixed 0–100 scales so shapes compare
+across panels, and they animate via CSS transitions rather than a render loop.
+
+---
+
+## ADR-009 — No CSS framework, no webfonts
+
+**Context.** A distinctive dark UI with a specific visual identity, plus a privacy
+requirement (no third-party requests) and a lightness requirement.
+
+**Decision.** One hand-written stylesheet with CSS custom properties; system font
+stacks only (`Segoe UI Variable`, `Cascadia Mono`, fallbacks).
+
+**Consequences.** Zero network requests at runtime, no flash of unstyled text, a
+few kilobytes of CSS, and full control over the aesthetic. Costs a little more CSS
+authorship than utility classes would.
+
+---
+
+## ADR-010 — Polling from the UI, not pushed events
+
+**Context.** Tauri can emit events on every tick; the UI can also invoke a command
+on a timer.
+
+**Decision.** The UI polls `get_dashboard_state` once per sampling interval, with
+one request in flight at a time, and drops to a 2 s cadence while the window is
+hidden.
+
+**Consequences.** The engine never needs to know a UI exists, no event queue can
+back up, and a slow/failed render cannot slow sampling. A 1 s poll of a small JSON
+payload is negligible; if the payload grows (Phase 2 process lists), that is the
+point to reconsider events with coalescing.
+
+---
+
+## ADR-011 — osquery not embedded (deferred)
+
+**Context.** osquery offers a rich, queryable OS state model relevant to Phase 3
+security checks.
+
+**Decision.** Do not embed it. It is Apache-2.0 **or** GPL-2.0 (choose Apache), but
+its normal deployment is a daemon/service (`osqueryd`) or a standalone binary with
+Thrift IPC — not a library. It also requires a SYSTEM-level service install, which
+conflicts with "no privileged services" for now.
+
+**Consequences.** Phase 3 starts with direct OS APIs (Defender/firewall WMI, update
+history, startup inventory). osquery may later be an *optional* external binary
+queried read-only; it will never be a bundled always-on daemon.
+
+---
+
+## ADR-012 — Minimal Tauri capability surface and a strict CSP
+
+**Context.** The frontend is the least trusted component: it renders strings derived
+from OS data.
+
+**Decision.** Capabilities grant `core:default` and nothing else — no fs, shell,
+http, dialog or window management. Production CSP allows only `'self'` scripts and
+styles, plus `ipc:` for the command bridge. Commands accept no paths and return
+typed data.
+
+**Consequences.** Even a compromised renderer cannot read files or spawn processes
+beyond the two monitoring commands, which are read-only. Adding a plugin later
+requires a visible capability change in review.
+
+---
+
+## ADR-013 — Read-only Phase 1, by construction
+
+**Context.** Remediation is the dangerous part of this product category.
+
+**Decision.** No write API, no elevation, no service, no autostart, no persistence.
+Every finding ends in advice a human executes.
+
+**Consequences.** The riskiest code paths do not exist yet, so they cannot ship
+half-designed. Phase 3 (remediation) is gated on explicit approval and its own
+design (dry-run, consent, audit, rollback).
+
+---
+
+## ADR-014 — MIT licence, not dual MIT/Apache
+
+**Context.** Rust projects often use `MIT OR Apache-2.0`. There is no patent-heavy
+surface here and no corporate contributor agreement.
+
+**Decision.** MIT, with the full text in `LICENSE`.
+
+**Consequences.** Simplest possible compliance for users and downstream packagers.
+All chosen dependencies are MIT/Apache-2.0 compatible. If LibreHardwareMonitor
+(MPL-2.0) is integrated in Phase 4, its file-level obligations and third-party
+notices must ship with the optional component — recorded in the roadmap.
+
+---
+
+## ADR-015 — Generated icons, committed artefacts
+
+**Context.** Tauri requires PNG/ICO/ICNS icons; binary blobs with unknown provenance
+are a supply-chain smell.
+
+**Decision.** `scripts/generate-icons.mjs` draws the mark deterministically (pure
+Node, no image dependency) into `app-icon.png`; `npm run icons` derives every
+platform size with the official `tauri icon` tool.
+
+**Consequences.** The icon can be regenerated and reviewed as code. The generated
+files are committed because the Rust build embeds them.
+
+---
+
+## ADR-016 — Tauri debug builds load the dev server
+
+**Context.** Discovered while verifying: a `cargo build` (debug) binary renders
+`http://localhost:5183` rather than the bundled assets, because `tauri::generate_context!`
+embeds `build.devUrl` for debug profiles.
+
+**Decision.** Keep the standard behaviour (hot reload is worth it) and document it.
+Verify the *release* binary for the real, bundled-asset experience.
+
+**Consequences.** `./target/debug/system-doctor.exe` alone shows a connection error
+unless `npm run dev` is running — that is expected, not a bug. `npm run tauri dev`
+wires both together.
+
+---
+
+## ADR-017 — Tray-resident single process; closing the window destroys it
+
+**Context.** Monitoring must continue with the dashboard closed, a tray must be
+available, background memory must stay under 100 MB, and privileged work must be
+isolated. A hidden window keeps the WebView2 process group (and its memory)
+alive; a separate daemon adds IPC, a second lifecycle and a second crash surface.
+
+**Decision.** One unelevated Tauri process. Closing the dashboard calls
+`destroy()` on the window, not `hide()`, and the app refuses the resulting exit
+request only when it has no exit code. Quit is a separate, explicit command. The
+sampler lives in that process.
+
+**Approved at review (D1).**
+
+**Consequences.** Background footprint is the Rust host plus SQLite, not a
+browser runtime; reopening rebuilds the view from Rust state. A crash of the app
+stops monitoring (visible via the tray icon), and quitting stops it by design.
+A true always-on service remains a different product.
+
+**Rejected:** hide-to-tray (WebView2 stays resident and can be throttled), split
+daemon (complexity with no capability gain), Windows service (privileged,
+always-on, hostile to a monitoring tool).
+
+---
+
+## ADR-018 — SQLite (rusqlite, bundled) for 24-hour history
+
+**Context.** ADR-003 deferred persistence. The specification now requires a
+bounded 24-hour history that survives restart and supports after-the-fact
+investigation.
+
+**Decision.** `rusqlite` with the `bundled` feature (MIT; SQLite public domain),
+WAL journal, one writer thread, batched commits every 15 s or 32 samples, raw
+per-sample rows with an index on time, retention 24 h plus a hard 120 k row cap.
+No rollup table until measurement demands one.
+
+**Approved at review (D3), subject to measured storage, retention and write
+overhead.** Storage-pressure behaviour is ADR-034.
+
+**Consequences.** ~86 400 rows and roughly 10–15 MB per day at 1 s. A power cut
+loses at most 15 s of metrics (acceptable, stated in the UI). The `bundled`
+feature needs a C compiler at build time, which the Windows MSVC toolchain
+already provides. The writer never blocks the sampler: a bounded channel drops
+the oldest pending sample if the disk stalls.
+
+**Rejected:** SQLx (async runtime and pool for one local writer), redb (no SQL for
+retention/aggregation, more code for the same result), an in-memory-only history
+(cannot answer "what happened at 14:03").
+
+---
+
+## ADR-019 — Audit log is separate, append-only and hash-chained
+
+**Context.** Interventions are the dangerous part of the product; their record is
+the only way to explain or review what happened.
+
+**Decision.** A separate `intervention` table, written with `synchronous=FULL`,
+never updated or deleted by the app, with each row carrying `prev_hash` and
+`hash`. Metrics retention never touches it. Export as JSONL; clearing is itself
+an audited action.
+
+**Consequences.** The log is tamper-evident, not tamper-proof: a local
+administrator can rewrite the database, and the documentation says so. Audit
+writes are synchronous, so they cost more than metric writes — they are rare.
+
+**Rejected:** reusing the metrics table (different durability and retention),
+Windows Event Log (needs elevation for a dedicated source), a plain text file
+(no integrity, no query).
+
+---
+
+## ADR-020 — Policy gate: plans, not commands
+
+**Context.** A UI that can say "delete this path" is an arbitrary-code-execution
+surface with a nice theme.
+
+**Decision.** The frontend can only request a plan for a compiled action id with
+typed parameters. The core validates parameters against an allowlist, builds an
+expiring plan with a hash, and the executor accepts only that plan. Consent is
+per action and scope; remembering it creates an expiring grant.
+
+**Consequences.** New actions require code, a descriptor, a plan builder and
+tests — slower to add, far harder to abuse. The UI cannot express an operation
+the core does not already know.
+
+**Rejected:** shelling out to PowerShell/cmd from the UI, a generic "run command"
+plugin, filesystem paths in IPC.
+
+---
+
+## ADR-021 — Privileged work is a per-action helper, never a service
+
+**Context.** The product must not run as administrator, yet some future checks and
+actions need elevation.
+
+**Decision.** `doctor-elevate` is a separate executable that performs one
+compiled action per invocation, validates parameters itself, writes its own audit
+row and exits. No listener, no persistent state, no batch of unrelated work behind
+one prompt. Phase 3's first action needs no elevation at all.
+
+**Consequences.** Each privileged operation shows a real UAC prompt, which is
+honest but slightly noisy. A compromised parent cannot escalate through the
+helper because the helper does not accept arbitrary operations.
+
+**Rejected:** running the app elevated (violates the model), a Windows service
+(always-on privilege), a named-pipe admin daemon (persistent attack surface).
+
+---
+
+## ADR-022 — Notifications are a stateful policy, not a severity check
+
+**Context.** "Critical" is not the same as "interrupt the user"; a persistent
+problem would otherwise toast every second.
+
+**Decision.** Notify only when severity is critical, confidence is high, the rule
+is notify-eligible, 30 minutes have passed since that rule last notified, and the
+global rate (5/hour) and quiet hours allow it. Dedupe per rule and affected
+object. Warnings and info never notify.
+
+**Consequences.** The policy is testable with an injected clock; state resets on
+restart (acceptable, documented). Users get fewer, more meaningful toasts, and
+the dashboard explains why something did not notify.
+
+---
+
+## ADR-023 — Windows never span a sleep/resume gap
+
+**Context.** Timestamps alone would happily treat a sample before and after a
+two-hour sleep as one 15-second window, producing a false sustained finding.
+
+**Decision.** A gap is `> 3 × effective interval` (wall clock) or a monotonic
+jump. The window builder splits at gaps; rate metrics reset their baseline.
+
+**Consequences.** A laptop that sleeps loses continuity by design; the chart shows
+a gap rather than interpolating. Tests cover the lid-close case explicitly.
+
+---
+
+## ADR-024 — Process attribution is corroboration, never a cause claim
+
+**Context.** "chrome.exe used 60 % CPU" is evidence, not proof that Chrome caused
+the slowdown; the process may be doing wanted work or be a symptom.
+
+**Decision.** Process data is attached to findings with the wording "accounted
+for" and a `limitations` line. It never sets severity on its own and never
+triggers an automatic action.
+
+**Consequences.** Some users will want a definitive culprit; we trade that for
+not being wrong confidently. Deep diagnostics can strengthen the evidence but
+still cannot establish causation without an intervention.
+
+---
+
+## ADR-025 — Security checks: unknown is not bad, and two sources for "disabled"
+
+**Context.** WMI, Group Policy, third-party antivirus and domain management make
+security state easy to misread. A false "your antivirus is off" is worse than no
+check.
+
+**Decision.** Prefer documented APIs (Security Center health, `INetFwPolicy2`
+firewall state, WUA history, registry proxies with a stated caveat). A check that
+cannot read its source returns `unverified`. Claiming a protection is disabled
+requires a second independent observation or a sustained result.
+
+**Consequences.** Some machines will show `unverified` where a naive tool shows
+red. That is the intended trade. `root\SecurityCenter2` product state is treated
+as best-effort inventory, not as truth.
+
+---
+
+## ADR-026 — LibreHardwareMonitor is an optional sidecar, not a dependency
+
+**Context.** LHM is the practical route to motherboard temperatures and fans on
+Windows, but it is .NET, MPL-2.0 and some sensors require administrator rights.
+
+**Decision.** If adopted (Phase 4), it ships as an optional .NET sidecar that the
+user starts explicitly for a bounded session, communicating over a local channel,
+with MPL notices and source offer. It is never bundled silently, never launched
+at startup, and never runs as a persistent admin service. Until then, sensors are
+reported as unavailable.
+
+**Consequences.** No thermal diagnosis out of the box; honest "unavailable"
+instead of a fabricated zero. Adds a second runtime and a licence obligation that
+must be reviewed before shipping.
+
+**Rejected:** hosting the CLR in-process, an always-on LHM web server, bundling
+the .NET runtime without an explicit opt-in.
+
+---
+
+## ADR-027 — `sysinfo` for basic counters; dedicated adapters for GPU and thermals
+
+**Context.** `sysinfo` 0.39.6 is the maintained cross-platform source for CPU,
+memory and disk capacity. Reading the local crate source confirms it has **no GPU
+API**, and its Windows component support (the optional `component` feature) returns
+at most a single generic "Computer" ACPI thermal zone — not per-core CPU or GPU
+sensors. It cannot satisfy the hardware-health requirements on its own.
+
+**Decision.** Keep `sysinfo` for the counters it does well, and isolate GPU
+(PDH GPU Engine counters, DXGI memory, NVML where present) and thermals (LHM
+sidecar, `/sys/class/hwmon`, SMC) behind platform adapters that fill the same
+contract.
+
+**Consequences.** No vendor lock-in and no admin requirement for GPU utilisation.
+The generic ACPI zone can be probed cheaply and labelled as such, but it is not a
+CPU package temperature. Sensor values remain `Option`, and absence is a
+capability result, never zero.
+
+---
+
+## ADR-028 — `doctor-platform` owns OS access
+
+**Context.** `doctor-core` currently contains `collector.rs` and therefore
+depends on `sysinfo`, which weakens the "pure core" rule and will not scale to
+registry, COM, PDH and ETW work.
+
+**Decision.** Move collection into `doctor-platform`, selected by `cfg`, exposing
+a concrete facade that returns the same typed snapshots. Core keeps only domain
+types and pure decisions. No trait until a second real implementation exists.
+
+**Consequences.** Core tests stay fast and platform-free; platform code is
+compiled per target. A refactor is required in Phase 1, covered by the existing
+integration tests plus new contract tests.
+
+---
+
+## ADR-029 — Adaptive interval is a function of findings, not of load
+
+**Context.** Sampling faster when the machine is busy is intuitive but circular:
+the sampler's own decision changes the measurement, and it can oscillate.
+
+**Decision.** The interval changes only on report state, with hysteresis
+(≥ 2 evaluations and 60 s dwell); 1 s while a warning or worse persists, the
+user's 1–5 s setting otherwise, 5 s on battery only if Phase 2 measurement
+justifies it. Deep diagnostics use 500 ms for ≤ 60 s as an explicit session.
+
+**Consequences.** Behaviour is explainable ("sampling at 1 s because memory has
+been critical for 2 minutes") and testable with a fake clock. Slightly more work
+during a problem, which is when the user wants detail.
+
+---
+
+## ADR-030 — Forward-only migrations; refuse a newer database
+
+**Context.** A desktop app is updated while its data directory survives; schema
+drift silently corrupting history is unacceptable.
+
+**Decision.** Numbered, forward-only migrations inside a transaction, with
+`schema_meta.version`. A binary that finds a newer version refuses to open and
+tells the user to update, rather than downgrading data. A failed
+`integrity_check` renames the file aside and starts fresh.
+
+**Consequences.** Downgrades require a backup/export, which is honest. Users never
+lose history to a half-applied migration; they may lose it to corruption, but the
+old file is preserved and its location shown.
+
+---
+
+## ADR-031 — The dashboard is a stateless view
+
+**Context.** The window can be destroyed at any time; a background process must
+not depend on React state.
+
+**Decision.** All authoritative state lives in Rust and SQLite. The UI polls one
+snapshot command and renders it; destroying and recreating the window loses only
+scroll position. No UI-owned timers drive sampling or notifications.
+
+**Consequences.** Reopening is cheap in data terms and the background path has no
+webview dependency. The cost is polling (accepted in ADR-010) and the need for a
+store query that feeds the first paint.
+
+---
+
+## ADR-032 — First write action: an app-owned notification snooze (revised)
+
+**Context.** The first remediation sets the safety precedent for everything that
+follows. Review rejected disabling a startup entry as the first action: it
+interferes with another application, and proving the pipeline should not require
+that risk.
+
+**Decision.** `settings.snooze_notifications` (v1): pause critical notifications
+for a closed set of durations (15 min, 1 h, 4 h), with preview, one-shot consent,
+read-back verification, audit, and immediate rollback. It writes only this
+application's settings. It is deliberately not grantable.
+
+**Consequences.** The full plan → preview → consent → execute → verify → audit →
+rollback pipeline is proven with zero blast radius and no elevation. It is not a
+system repair, and it is not presented as one. Startup management stays read-only
+in Phase 3 and returns as a later action with publisher checks, machine-wide
+handling, restore tests and interference confirmation.
+
+**Rejected as first action:** startup disable (interferes with another app; needs
+its own safeguards), temp-file cleanup (deletion semantics, irreversibility),
+service stop/disable (elevation), process termination (another application).
+
+---
+
+## ADR-033 — Consent and authorization are separate objects
+
+**Context.** "Remember this action" can quietly become ambient authority. A UI
+description is not proof of what the user approved, and a grant written for one
+target must not authorize another.
+
+**Decision.** Consent is a record bound to a specific `plan_hash`. Authorization
+is derived at execution time from action id + version, typed target scope, risk
+class, expiry, revocation state and live preconditions. Grants are
+reversible-only, target-scoped, expiring and revocable; process interference is
+never grantable. The UI cannot mint or widen a grant; only the consent flow can.
+
+**Consequences.** A stale or mismatched plan fails even if a grant exists, and a
+grant bug cannot authorize an unplanned target. The executor does more work per
+action (re-validation), which is the point.
+
+---
+
+## ADR-034 — Retention: metrics evict oldest, audit fails closed
+
+**Context.** The 24-hour history is bounded, but "bounded" must not mean
+"silently discard the evidence that explains an intervention".
+
+**Decision.** Metrics: 24 h plus a 120 000-row cap, deleting oldest first; on disk
+full, pause writes, keep sampling in memory, and retry. Audit: its own cap (50 000
+rows or 250 MB), warning at 80 %, and at 100 % **block new write actions** until
+the user exports and explicitly clears. No automatic deletion of audit rows.
+
+**Consequences.** Disk use is bounded for both stores, and the system prefers
+refusing an action over losing its record. A user who fills the audit cap must
+export or clear before acting again; read-only monitoring is unaffected.

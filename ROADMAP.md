@@ -1,0 +1,225 @@
+# Roadmap
+
+Each phase ends with a gate that is checked by running something, not by
+believing something. A phase does not begin until its predecessor's gate is met
+and, where marked, approved.
+
+Legend: **Gate** = objective exit criteria. **Approval** = a decision only the
+project owner can make.
+
+---
+
+## Phase 0 — Research and architecture ☑ (approved with revisions)
+
+Reuse and licence survey, runtime choice, process model, module boundaries, data
+contracts, safety model, budgets, risk register, phase plan.
+
+**Review outcome:** conditionally approved. D1, D3, D4 and D7 accepted; D4 revised
+to an app-owned setting; D2, D5 and D6 remain open. The required revisions
+(consent vs authorization, budget definitions, separate retention, privilege
+boundary) are applied. A lifecycle/budget feasibility spike was authorised.
+
+**Gate:**
+
+| # | Criterion | Where |
+|---|---|---|
+| 1 | Repository and environment inspected, including what the prototype does and does not do | `docs/PROGRESS.md` §1–2 |
+| 2 | Reuse candidates compared on licence, maintenance, fit, and rejected with reasons | `ARCHITECTURE.md` §1, `DECISIONS.md` |
+| 3 | Module structure with a one-directional dependency rule | `ARCHITECTURE.md` §3 |
+| 4 | Data contracts for collectors, rules, policy, actions, store and UI | `ARCHITECTURE.md` §4 |
+| 5 | Background lifecycle and process boundaries specified | `ARCHITECTURE.md` §2 |
+| 6 | Security posture sources and their limits documented | `ARCHITECTURE.md` §9 |
+| 7 | Permission, consent, audit, privilege and emergency-stop model | `SAFETY.md` |
+| 8 | Phase 1 acceptance criteria, measurable | `docs/GOAL.md` |
+| 9 | Performance budgets with measurement methods | `ARCHITECTURE.md` §13 |
+| 10 | Risks and unresolved decisions listed | `ARCHITECTURE.md` §15–16 |
+
+| 11 | Review revisions applied: consent vs authorization, both CPU units, separate retention, privilege boundary, revised first action | `SAFETY.md` §4, §7, §8, §10.1; `ARCHITECTURE.md` §6, §13, §16 |
+
+**Open decisions:** D2 (dashboard direction), D5 (notification defaults), D6
+(autostart) in `ARCHITECTURE.md` §16.2. They are not treated as approved.
+
+---
+
+## Phase 1 — Windows monitoring foundation
+
+**Goal:** a monitor that is genuinely resident, genuinely cheap, and trustworthy
+enough to leave running.
+
+Scope:
+
+**Authorised first step (feasibility spike, in progress):** tray creation, close
+→ destroy WebView2 → sampling continues, reopen, explicit Quit, and closed-window
+resource measurement. No store, process expansion, security or remediation work
+until the spike is reviewed.
+
+Scope:
+
+- Tray-resident lifecycle: close destroys the dashboard window, sampling
+  continues, explicit Quit stops cleanly, second launch focuses the first.
+- Adaptive 1–5 s sampling with hysteresis, gap detection, effective interval in
+  every sample.
+- SQLite (rusqlite bundled, WAL) 24 h history: batched writes, retention sweep,
+  row cap, restart recovery, chart from store.
+- Process metrics: total counts, top-5 CPU, top-5 memory at a 5 s cadence, in
+  memory only.
+- Rules: three existing sustained rules (gap-aware, with `limitations`) plus
+  `process.sustained_cpu_consumer` as corroborating evidence.
+- Critical-only notifications with per-rule cooldown, global rate limit and a
+  "why no notification?" explanation.
+- Budget harness for the closed-window configuration; CI on Windows.
+
+**Gate:**
+
+1. With the dashboard closed at 1 s: ≤ 1 % of one core (10-min mean) and
+   ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
+2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
+   quit completes in < 2 s.
+3. History survives restart; rows older than 24 h are gone within 5 min; DB
+   ≤ 25 MB/day; p95 tick < 5 ms with process sampling.
+4. A single-sample spike and a sleep/resume gap each produce no finding; tests
+   prove both.
+5. A critical finding produces exactly one notification in 30 min; warnings never
+   notify.
+6. `cargo fmt`, `clippy -D warnings`, `cargo test`, `tsc`, `vite build` all clean;
+   no runtime network connection (verified, not assumed).
+7. Every finding in the UI shows evidence, window, confidence basis and
+   limitations.
+
+**Not in Phase 1:** any write action, security checks, elevation, autostart, GPU
+or thermal sensors, macOS/Linux.
+
+---
+
+## Phase 2 — Evidence depth and root-cause investigation
+
+**Goal:** move from "something is wrong" to "this is the most likely explanation,
+and here is what it is not".
+
+Scope:
+
+- Process attribution attached to findings at finding time, with explicit
+  correlation caveats and a "what this does not prove" line.
+- Disk I/O counters (queue length, latency) and network rates; paging/commit
+  pressure; rules for I/O saturation and fill-rate trend.
+- Startup inventory (read-only): `Run`/`RunOnce`, Startup folders, scheduled-task
+  logon triggers; estimated startup impact, labelled as an estimate.
+- Bounded deep diagnostics: one 60 s session at 250–500 ms with process sampling,
+  cancelable, result attached to the finding.
+- Session/boot comparison from stored history; "what changed since yesterday".
+- Rule management: per-rule disable, evidence export, and a false-positive
+  feedback record.
+- Battery/power-aware cadence (5 s idle) if measurement shows it pays.
+
+**Gate:**
+
+- Each new rule has a fixture test, a real-machine smoke test, and a documented
+  false-positive analysis.
+- Deep-diagnostic session overhead measured and bounded; can be cancelled mid-run
+  and leaves nothing running.
+- Correlation wording checked by review: no causal claim without an intervention.
+- 24 h restart produces a correct "yesterday vs today" comparison.
+
+---
+
+## Phase 3 — Security posture and one safe remediation
+
+**Approval needed before any write code is merged.**
+
+Scope, read-only first:
+
+- Defender/AV health via Security Center, firewall per profile, update recency,
+  Secure Boot, UAC, startup inventory with signatures/publishers, listening ports
+  with owning process.
+- Every check returns `pass | attention | unverified | not_applicable` with API
+  source, timestamp and privilege state. Unknown is never reported as bad.
+- Security findings never auto-remediate.
+
+Then exactly one write path, per `SAFETY.md` §7:
+
+- `settings.snooze_notifications`: plan, preview, one-shot consent, execute,
+  read-back verification, audit, immediate rollback.
+- App-owned setting only; no registry, file, service, process or other app.
+- Unelevated, reversible, audit-chained; not grantable.
+
+Startup inventory stays read-only in Phase 3. Startup *management* moves to a
+later phase with its own review (publisher identity, machine-wide entries,
+restore tests, interference confirmation).
+
+**Gate:**
+
+- On a stock Windows 11 machine, zero critical false positives across all checks
+  (verified by review of each output, not by assertion).
+- The action refuses without consent, rejects out-of-set durations, re-checks
+  preconditions, verifies by read-back, and restores the exact prior setting in a
+  test.
+- No command surface can name an arbitrary privileged operation; the helper
+  rejects unknown ids and out-of-scope parameters (unit test + review).
+- Audit row exists for refusal, success, failure and rollback; hash chain
+  validates.
+- Emergency stop revokes grants and blocks execution, including after restart.
+- Security review of the diff, focused on mutators and TOCTOU.
+
+---
+
+## Phase 4 — Gaming and hardware health
+
+**Goal:** useful gaming diagnostics without becoming a tweaker.
+
+Scope:
+
+- GPU utilisation/memory via PDH counters and DXGI (no vendor lock-in); NVML for
+  NVIDIA telemetry where present.
+- Optional thermal/fan sensors through a **separate, opt-in** LibreHardwareMonitor
+  .NET sidecar (MPL-2.0 notices, explicit session, no admin at launch). A cheap
+  first probe uses `sysinfo`'s generic ACPI zone where the platform exposes it,
+  labelled as a zone reading rather than a CPU temperature.
+- PresentMon-based frame-time capture for a user-initiated session only; frame
+  pacing and 1 % lows, not synthetic scores.
+- Thermal throttling diagnosis only with real sensor evidence; otherwise
+  "unavailable".
+- Performance profiles as *recommendations* first. Any system change follows the
+  full action gate and is reversible; no undocumented tweaks.
+- Elevated helper (`doctor-elevate`) only if a justified action needs it.
+
+**Gate:**
+
+- Sidecar failure or absence degrades to "sensor unavailable"; it can never stall
+  sampling or block launch.
+- Frame capture has a measurable, reported overhead and a hard stop.
+- Licence notices and source offer for the MPL component ship with it.
+- No profile applies a change without the SAFETY.md gate; rollback tested.
+
+---
+
+## Phase 5 — Cross-platform, packaging and hardening
+
+Scope:
+
+- macOS adapter: IOKit/SMC thermals, LaunchAgents/LaunchDaemons inventory,
+  FileVault/Gatekeeper/SIP checks, notarised DMG.
+- Linux adapter: `/sys/class/hwmon`, DRM fdinfo, systemd units, firewall/update
+  checks, distro packaging.
+- CI matrix on all three platforms; reproducible release builds; SBOM; third-party
+  notices.
+- Signed Windows installer; opt-in update check (off by default, no telemetry).
+- Soak and long-duration reliability testing; crash recovery drill.
+
+**Gate:**
+
+- Each platform passes the same contract tests and a documented manual acceptance
+  run on real hardware.
+- Installer is signed and passes SmartScreen; macOS build notarised.
+- With update checks disabled, a network capture shows zero outbound connections.
+- SBOM matches the lockfile; licence audit clean.
+
+---
+
+## Deliberately out of scope, permanently
+
+- AI/LLM diagnosis, cloud accounts, telemetry, remote crash reporting.
+- Antivirus replacement, real-time protection, kernel drivers.
+- Registry cleaning, "debloating", undocumented performance tweaks.
+- Arbitrary file deletion or bulk cleanup.
+- One-click optimisation bundles.
+- Running the app or a persistent component as administrator.

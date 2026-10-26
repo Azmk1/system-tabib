@@ -1,0 +1,125 @@
+/**
+ * Mirror of the `doctor-core` wire contract (serde, camelCase fields,
+ * snake_case enums). Keep in sync with `crates/doctor-core/src/diagnosis.rs`,
+ * `metrics.rs` and `service.rs` — the integration test
+ * `report_serializes_to_the_documented_wire_contract` guards the Rust side.
+ */
+
+export type Severity = 'info' | 'warning' | 'critical';
+export type Confidence = 'low' | 'medium' | 'high';
+export type HealthStatus = 'warming_up' | 'healthy' | 'attention' | 'degraded';
+
+export interface CpuMetrics {
+  totalUsagePct: number;
+  perCoreUsagePct: number[];
+  coreCount: number;
+  brand: string;
+}
+
+export interface MemoryMetrics {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  usedPct: number;
+  swapTotalBytes: number;
+  swapUsedBytes: number;
+}
+
+export interface DiskMetrics {
+  label: string;
+  mountPoint: string;
+  fileSystem: string;
+  kind: string;
+  removable: boolean;
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+}
+
+export interface MetricSample {
+  seq: number;
+  capturedAtMs: number;
+  cpu: CpuMetrics;
+  memory: MemoryMetrics;
+  disks: DiskMetrics[];
+}
+
+export interface HistoryPoint {
+  seq: number;
+  capturedAtMs: number;
+  cpuPct: number;
+  memoryPct: number;
+  maxDiskPct: number;
+}
+
+export interface Evidence {
+  metric: string;
+  observed: number;
+  unit: string;
+  threshold: number;
+  comparator: string;
+  windowMs: number | null;
+  note: string | null;
+}
+
+export interface Finding {
+  ruleId: string;
+  severity: Severity;
+  confidence: Confidence;
+  title: string;
+  summary: string;
+  evidence: Evidence[];
+  recommendation: string;
+  directMeasurement: boolean;
+}
+
+export interface DiagnosticReport {
+  generatedAtMs: number;
+  samplesAnalyzed: number;
+  rulesEvaluated: number;
+  healthScore: number;
+  status: HealthStatus;
+  findings: Finding[];
+}
+
+export interface SamplerStats {
+  samplesCollected: number;
+  lastSampleMicros: number;
+  avgSampleMicros: number;
+  peakSampleMicros: number;
+  historyLen: number;
+  historyCapacity: number;
+  intervalMs: number;
+}
+
+export interface PlatformInfo {
+  osName: string;
+  osVersion: string;
+  kernelVersion: string;
+  hostName: string;
+  cpuBrand: string;
+  coreCount: number;
+  totalMemoryBytes: number;
+}
+
+export interface EngineInfo {
+  name: string;
+  version: string;
+  dataSource: string;
+}
+
+export interface MonitorConfig {
+  intervalMs: number;
+  historyCapacity: number;
+}
+
+export interface DashboardState {
+  config: MonitorConfig;
+  platform: PlatformInfo;
+  latest: MetricSample | null;
+  history: HistoryPoint[];
+  report: DiagnosticReport;
+  stats: SamplerStats;
+  uptimeMs: number;
+  engine: EngineInfo;
+}

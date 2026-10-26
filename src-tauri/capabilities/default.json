@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Main window: invoke the diagnostic commands only. No filesystem, shell, HTTP or window-management permissions are granted.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

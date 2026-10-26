@@ -1,0 +1,232 @@
+//! Diagnosis value types: what the engine is allowed to say, and how strongly.
+//!
+//! A [`Finding`] is the *only* output of the rule engine. It always carries the
+//! observations that produced it, so the UI can show evidence instead of
+//! asserting a verdict.
+
+use serde::{Deserialize, Serialize};
+
+/// Below this many samples a trend rule cannot honestly fire, so the report is
+/// "warming up" rather than "healthy": absence of evidence is not evidence of
+/// health. Shared with the rule engine so both sides agree on the boundary.
+pub const MIN_SAMPLES_FOR_VERDICT: usize = 6;
+
+/// Ordered least-to-most severe so findings can be sorted by `Ord`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Warning,
+    Critical,
+}
+
+impl Severity {
+    /// Points removed from the 0..=100 health score. Info is free by design:
+    /// informational findings must never make the machine look unhealthy.
+    pub fn penalty(self) -> u32 {
+        match self {
+            Self::Info => 0,
+            Self::Warning => 10,
+            Self::Critical => 25,
+        }
+    }
+}
+
+/// How much the evidence supports the conclusion. Never a random number: it is
+/// derived from sample coverage (see `rules::Confidence` inputs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+/// One measurable observation behind a finding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evidence {
+    /// What was measured, in the user's language ("CPU busy time").
+    pub metric: String,
+    pub observed: f64,
+    pub unit: String,
+    /// The threshold the observation is compared against.
+    pub threshold: f64,
+    /// `>=`, `<`, ... — rendered as-is next to the threshold.
+    pub comparator: String,
+    /// How much history the observation summarizes, when it is a window stat.
+    pub window_ms: Option<u64>,
+    /// Free-form context that does not fit a number ("712 of 900 samples").
+    pub note: Option<String>,
+}
+
+impl Evidence {
+    pub fn new(
+        metric: impl Into<String>,
+        observed: f64,
+        unit: impl Into<String>,
+        threshold: f64,
+        comparator: impl Into<String>,
+    ) -> Self {
+        Self {
+            metric: metric.into(),
+            observed,
+            unit: unit.into(),
+            threshold,
+            comparator: comparator.into(),
+            window_ms: None,
+            note: None,
+        }
+    }
+
+    #[must_use]
+    pub fn over_window(mut self, window_ms: u64) -> Self {
+        self.window_ms = Some(window_ms);
+        self
+    }
+
+    #[must_use]
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+}
+
+/// A diagnosable condition backed by evidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Finding {
+    /// Stable identifier, e.g. `cpu.sustained_high`. Used for dedupe, sorting and
+    /// stable React keys — never for control flow in the UI.
+    pub rule_id: String,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    /// Short headline: what is wrong.
+    pub title: String,
+    /// What was observed and why it matters, in one or two sentences.
+    pub summary: String,
+    pub evidence: Vec<Evidence>,
+    /// Read-only advice. Phase 1 performs no remediation whatsoever.
+    pub recommendation: String,
+    /// True when the condition is a direct measurement rather than a trend.
+    pub direct_measurement: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthStatus {
+    /// Not enough samples yet to evaluate the sustained rules honestly.
+    WarmingUp,
+    Healthy,
+    Attention,
+    Degraded,
+}
+
+/// Result of one evaluation pass. Fully derived from the samples passed in, so
+/// evaluating twice on the same history produces byte-identical JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticReport {
+    pub generated_at_ms: u64,
+    pub samples_analyzed: usize,
+    pub rules_evaluated: usize,
+    pub health_score: u8,
+    pub status: HealthStatus,
+    pub findings: Vec<Finding>,
+}
+
+impl DiagnosticReport {
+    /// The state before the first sample arrives.
+    pub fn warming_up() -> Self {
+        Self {
+            generated_at_ms: 0,
+            samples_analyzed: 0,
+            rules_evaluated: 0,
+            health_score: 100,
+            status: HealthStatus::WarmingUp,
+            findings: Vec::new(),
+        }
+    }
+
+    /// Builds a report, deriving score and status from the findings alone.
+    pub fn from_findings(
+        generated_at_ms: u64,
+        samples_analyzed: usize,
+        rules_evaluated: usize,
+        findings: Vec<Finding>,
+    ) -> Self {
+        let penalty: u32 = findings.iter().map(|f| f.severity.penalty()).sum();
+        let health_score = 100u32.saturating_sub(penalty.min(100)) as u8;
+
+        let worst = findings.iter().map(|f| f.severity).max();
+        let status = match worst {
+            Some(Severity::Critical) => HealthStatus::Degraded,
+            Some(Severity::Warning) | Some(Severity::Info) => HealthStatus::Attention,
+            None if samples_analyzed < MIN_SAMPLES_FOR_VERDICT => HealthStatus::WarmingUp,
+            None => HealthStatus::Healthy,
+        };
+
+        Self {
+            generated_at_ms,
+            samples_analyzed,
+            rules_evaluated,
+            health_score,
+            status,
+            findings,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(severity: Severity) -> Finding {
+        Finding {
+            rule_id: "test.rule".into(),
+            severity,
+            confidence: Confidence::High,
+            title: "t".into(),
+            summary: "s".into(),
+            evidence: Vec::new(),
+            recommendation: "r".into(),
+            direct_measurement: false,
+        }
+    }
+
+    #[test]
+    fn clean_history_is_healthy_but_short_history_is_warming_up() {
+        let short = DiagnosticReport::from_findings(0, MIN_SAMPLES_FOR_VERDICT - 1, 3, vec![]);
+        assert_eq!(short.status, HealthStatus::WarmingUp);
+        assert_eq!(short.health_score, 100);
+
+        let settled = DiagnosticReport::from_findings(0, MIN_SAMPLES_FOR_VERDICT, 3, vec![]);
+        assert_eq!(settled.status, HealthStatus::Healthy);
+    }
+
+    #[test]
+    fn score_is_bounded_and_ordered() {
+        let warn = DiagnosticReport::from_findings(0, 10, 3, vec![finding(Severity::Warning)]);
+        let crit = DiagnosticReport::from_findings(0, 10, 3, vec![finding(Severity::Critical)]);
+        assert_eq!(warn.health_score, 90);
+        assert_eq!(crit.health_score, 75);
+        assert_eq!(warn.status, HealthStatus::Attention);
+        assert_eq!(crit.status, HealthStatus::Degraded);
+
+        // Floor is 0 no matter how many findings pile up.
+        let many = DiagnosticReport::from_findings(
+            0,
+            10,
+            3,
+            (0..10).map(|_| finding(Severity::Critical)).collect(),
+        );
+        assert_eq!(many.health_score, 0);
+    }
+
+    #[test]
+    fn info_findings_do_not_lower_the_score() {
+        let report = DiagnosticReport::from_findings(0, 10, 3, vec![finding(Severity::Info)]);
+        assert_eq!(report.health_score, 100);
+        assert_eq!(report.status, HealthStatus::Attention);
+    }
+}

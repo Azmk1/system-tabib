@@ -1,0 +1,23 @@
+[package]
+name = "doctor-core"
+description = "Platform-agnostic metric sampling, bounded history and deterministic diagnostic rules for System Doctor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+# Only the collectors we actually use. `sysinfo` is MIT and is the single
+# cross-platform source of truth for CPU / memory / disk numbers.
+sysinfo = { version = "0.39.6", default-features = false, features = [
+    "system",
+    "disk",
+] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[[test]]
+name = "diagnostics"
+path = "tests/diagnostics.rs"

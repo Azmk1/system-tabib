@@ -1,0 +1,37 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+
+# Tauri
+src-tauri/gen/schemas/
+
+# Editors & OS
+.DS_Store
+Thumbs.db
+*.log
+
+# Local diagnostic data (never commit a user's history or audit log)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+spike-status.json
+.spike/
+*.jsonl
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.dev.vars
+*.pem
+*.key
+
+# Agent workspace state
+.freebuff/
