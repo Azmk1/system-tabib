@@ -154,14 +154,16 @@ authorship than utility classes would.
 **Context.** Tauri can emit events on every tick; the UI can also invoke a command
 on a timer.
 
-**Decision.** The UI polls `get_dashboard_state` once per sampling interval, with
-one request in flight at a time, and drops to a 2 s cadence while the window is
-hidden.
+**Decision.** The UI polls `get_dashboard_state` every 2 s, with one request in
+flight at a time, while sampling stays at the user's 1–5 s interval. The window is
+destroyed rather than hidden when closed, so there is no hidden polling path.
 
 **Consequences.** The engine never needs to know a UI exists, no event queue can
-back up, and a slow/failed render cannot slow sampling. A 1 s poll of a small JSON
-payload is negligible; if the payload grows (Phase 2 process lists), that is the
-point to reconsider events with coalescing.
+back up, and a slow/failed render cannot slow sampling. Measured on the store
+build, decoupling presentation from sampling reduced foreground tree CPU by about
+10 % (1.88 % → 1.69–1.72 % of one core) with no change to samples or diagnosis.
+If the payload grows (Phase 2 process lists), event coalescing becomes worth
+reconsidering.
 
 ---
 
@@ -201,8 +203,9 @@ requires a visible capability change in review.
 
 **Context.** Remediation is the dangerous part of this product category.
 
-**Decision.** No write API, no elevation, no service, no autostart, no persistence.
-Every finding ends in advice a human executes.
+**Decision.** No write API, no elevation, no service, no autostart. Phase 1
+persistence is append-only telemetry and a settings table; it exposes no mutation
+surface. Every finding ends in advice a human executes.
 
 **Consequences.** The riskiest code paths do not exist yet, so they cannot ship
 half-designed. Phase 3 (remediation) is gated on explicit approval and its own
@@ -274,7 +277,10 @@ A true always-on service remains a different product.
 
 **Verified in the Phase 1 spike:** close released all six WebView2 processes in
 343–424 ms, background cost was 0.041 % of one core / 10.4 MB private, reopen took
-621–651 ms, and Quit exited in 526 ms with code 0. Ten cycles, no orphans.
+621–651 ms, and Quit exited in 526 ms with code 0. Ten cycles, no orphans. The
+store build repeated this over **20/20 cycles** (close 343–433 ms, reopen
+446–654 ms, Quit 531 ms, exit 0, zero WebView2 survivors) at 0.047 % of one core /
+11.86 MB private.
 
 **Rejected:** hide-to-tray (WebView2 stays resident and can be throttled), split
 daemon (complexity with no capability gain), Windows service (privileged,
@@ -296,11 +302,14 @@ No rollup table until measurement demands one.
 **Approved at review (D3), subject to measured storage, retention and write
 overhead.** Storage-pressure behaviour is ADR-034.
 
-**Consequences.** ~86 400 rows and roughly 10–15 MB per day at 1 s. A power cut
-loses at most 15 s of metrics (acceptable, stated in the UI). The `bundled`
-feature needs a C compiler at build time, which the Windows MSVC toolchain
-already provides. The writer never blocks the sampler: a bounded channel drops
-the oldest pending sample if the disk stalls.
+**Consequences.** ~86 400 rows/day at 1 s. Measured size is **742 B/row and
+52–64 MB/day**, which misses the 25 MB/day target; the 64 MiB page cap bounds the
+file and the miss is recorded rather than tuned away. A power cut loses at most
+15 s of metrics (acceptable, stated in the UI). The `bundled` feature needs a C
+compiler at build time, which the Windows MSVC toolchain already provides. The
+writer never blocks the sampler: a bounded 64-slot queue drops the oldest pending
+sample if the disk stalls, and a storage-full database pauses writes instead of
+deleting history.
 
 **Rejected:** SQLx (async runtime and pool for one local writer), redb (no SQL for
 retention/aggregation, more code for the same result), an in-memory-only history
@@ -469,17 +478,20 @@ capability result, never zero.
 
 ## ADR-028 — `doctor-platform` owns OS access
 
-**Context.** `doctor-core` currently contains `collector.rs` and therefore
-depends on `sysinfo`, which weakens the "pure core" rule and will not scale to
+**Context.** `doctor-core` originally contained `collector.rs` and therefore
+depended on `sysinfo`, which weakened the "pure core" rule and would not scale to
 registry, COM, PDH and ETW work.
 
-**Decision.** Move collection into `doctor-platform`, selected by `cfg`, exposing
-a concrete facade that returns the same typed snapshots. Core keeps only domain
-types and pure decisions. No trait until a second real implementation exists.
+**Decision.** Collection lives in `doctor-platform`, exposing `SysCollector` and
+the same typed snapshots. Core defines a minimal `Collector` trait (`platform_info`
+and `collect`), because core owns the sampling loop and must not depend on a
+platform crate. The store uses a non-blocking sample observer instead of a trait.
+There is still no generic multi-platform facade or plugin system.
 
-**Consequences.** Core tests stay fast and platform-free; platform code is
-compiled per target. A refactor is required in Phase 1, covered by the existing
-integration tests plus new contract tests.
+**Consequences.** Core's only dependency is `serde`; platform code compiles per
+target. The one trait exists to invert one real dependency edge, not to prepare
+for hypothetical backends. The existing real-counter contract tests moved with
+the collector and still pass.
 
 ---
 
@@ -606,6 +618,84 @@ closed-window configuration is sampled before reopening.
 **Consequences.** Close/reopen results are trustworthy and the background write
 figure is a true zero. Foreground `WriteTransferCount` (~8 KB/s) was confirmed to
 be IPC, not disk: over a 120 s run the host counter rose ~0.94 MB while the
-WebView2 profile directory shrank by 647 bytes. A future store measurement needs
-a disk-specific counter or data-directory growth rather than `WriteTransferCount`;
-until then the number is an upper bound.
+WebView2 profile directory shrank by 647 bytes. The store increment now reads
+`WriteTransferCount` as real WAL/checkpoint I/O in the closed-window state (the
+only writer is the store) and also records checked-point DB size. The old
+foreground counter remains IPC, not disk.
+
+---
+
+## ADR-036 — The UI reads a writer snapshot, not a second SQLite connection
+
+**Context.** Opening a second connection per poll would put SQLite work on the
+command thread and create lock contention with the writer, even though WAL makes
+reads concurrent. The dashboard only needs at most 180 chart points and a small
+status object.
+
+**Decision.** The writer thread owns the only connection. After each successful
+batch it refreshes a cached chart projection and status under an `RwLock`; the
+IPC command clones that snapshot. Pending samples are appended to a bounded
+in-memory `recent` list so the chart does not lag a 15 s flush. There is no SQL in
+the UI command and no second long-lived connection.
+
+**Consequences.** UI reads are lock-only and cannot block on disk. The snapshot
+can lag the live sample by up to one batch until `recent` catches it, which is
+acceptable for a 2 s presentation; tests cover restart and concurrent reads.
+
+---
+
+## ADR-037 — Presentation cadence is decoupled from sampling
+
+**Context.** At a 1 s interval every sample triggered a full React render of the
+dashboard. The original spike measured 1.92–2.37 % of one core (one 3.05 % miss),
+leaving little headroom for panels.
+
+**Decision.** Sampling and diagnosis stay at the user's 1–5 s cadence. The
+visible dashboard polls at **2 s** (never faster than sampling), and hidden
+windows poll no faster than 2 s. The performance budget is unchanged.
+
+**Consequences.** Measured foreground CPU fell from 1.881–1.882 % to
+1.688–1.716 % in three paired runs, with the same 1 s sample count. Values may be
+up to 2 s stale on screen, which is acceptable for a diagnostic dashboard and is
+visible in the session cadence. Process panels must be measured against the 2 s
+baseline, not the old 1 s one.
+
+---
+
+## ADR-038 — Full-detail rows stay raw; the 25 MB/day target is recorded as missed
+
+**Context.** The approved D3 decision asked for raw 24 h samples first, subject to
+measured storage. The implemented full `MetricSample` detail is 606 B of JSON per
+row, 742 B/row with index/pages. The benchmark projects 52.6 MB/day; 624 real rows
+project to 64.1 MB/day. The architecture target is 25 MB/day.
+
+**Decision.** Do not silently drop detail, shorten retention, or raise the target
+to make the number pass. Keep schema 1 raw, enforce the 64 MiB `max_page_count`
+and 120 000-row caps, and publish the miss. At 1 s, 24 h fits just under the page
+cap; at 500 ms it does not, and the UI must show the shorter effective window.
+
+**Consequences.** There is a known 2.1–2.6× size miss and a functional 24 h
+promise only at the default 1 s cadence. The next measured options are compacting
+per-core detail, rollups, or an explicitly approved larger cap. No budget was
+rewritten to hide the result.
+
+**Rejected now:** compression or a compact schema without a measurement and
+review, because it changes the approved persistence contract.
+
+---
+
+## ADR-039 — The store exposes a hard pause, not a silent cleanup
+
+**Context.** A full disk or page cap must not cause history to be deleted outside
+the 24 h/120 k policy just to keep writing.
+
+**Decision.** SQLite `max_page_count` is set from 64 MiB on every open. On a write
+error the writer keeps the failed batch, marks `Paused`, keeps the live UI/rule
+ring running, and retries every 60 s. The queue is bounded at 64 and drops the
+oldest pending sample with a counter; it never blocks the sampler. Retention only
+deletes rows older than 24 h or beyond the 120 k row cap.
+
+**Consequences.** History can stop growing while monitoring continues, and the UI
+shows the reason and drop count. No valid history is deleted to recover space;
+a user must free space or wait for retention. Tests cover the pause, caps, queue
+saturation and shutdown flush.

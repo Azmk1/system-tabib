@@ -113,6 +113,28 @@ export interface MonitorConfig {
   historyCapacity: number;
 }
 
+export type StoreState = 'running' | 'paused' | 'unavailable';
+
+export interface StoreStatus {
+  state: StoreState;
+  message: string | null;
+  path: string;
+  rows: number;
+  oldestMs: number | null;
+  dbBytes: number;
+  pending: number;
+  peakPending: number;
+  queueCapacity: number;
+  dropped: number;
+  clockRejected: number;
+  lastFlushMs: number | null;
+  flushCount: number;
+  lastFlushMicros: number;
+  avgFlushMicros: number;
+  peakFlushMicros: number;
+  retentionMs: number;
+}
+
 export interface DashboardState {
   config: MonitorConfig;
   platform: PlatformInfo;
@@ -122,4 +144,5 @@ export interface DashboardState {
   stats: SamplerStats;
   uptimeMs: number;
   engine: EngineInfo;
+  store: StoreStatus;
 }

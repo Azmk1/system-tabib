@@ -2,7 +2,7 @@
 //!
 //! This is **test scaffolding** — synthetic samples that make rule behaviour
 //! reproducible. The running application never uses it; every number shown in the
-//! UI comes from [`crate::collector::SysCollector`]. Exposed as a public module so
+//! UI comes from `doctor_platform::SysCollector`. Exposed as a public module so
 //! unit tests, integration tests and examples can share one implementation.
 
 use crate::metrics::{CpuMetrics, DiskMetrics, MemoryMetrics, MetricSample};

@@ -1,7 +1,7 @@
 # System Doctor — Architecture
 
-**Status:** Phase 0 approved with revisions. The **lifecycle and budget
-feasibility spike passed** (see §17.2 and
+**Status:** Phase 0 approved with revisions. The **lifecycle/budget spike and the
+store/platform increment passed** (see §17.2–17.3 and
 [`docs/PROGRESS.md`](docs/PROGRESS.md)); the rest of Phase 1 is not started.
 
 System Doctor observes a machine continuously, explains abnormal behaviour from
@@ -211,11 +211,12 @@ crates/
 src/                          React 19 + TypeScript dashboard (stateless view)
 ```
 
-Phase 1 creates `doctor-platform` and `doctor-store`, moves the existing
-`collector.rs` out of core, and leaves `doctor-actions` / `doctor-elevate`
-uncreated. **No trait is introduced for a single implementation**: the platform
-facade and store are concrete types chosen by `cfg`; a trait appears only when a
-second real implementation exists (it will, for macOS/Linux and for tests).
+Phase 1 has created `doctor-platform` and `doctor-store`, moved the collector out
+of core, and leaves `doctor-actions` / `doctor-elevate` uncreated. Core exposes
+one small `Collector` trait because the dependency direction requires it
+(`doctor-platform` implements it with `SysCollector`); the store is a concrete
+type and never reaches into core's rules. No generic platform trait exists yet —
+the `cfg`-selected facade is enough until a second real platform lands.
 
 Internal core modules (rules, policy, actions) are modules, not crates, because
 they share types and change together. Crates are split only where the dependency
@@ -366,8 +367,11 @@ CREATE TABLE grant (
 ```
 
 Metric rows are immutable after insert. The chart query returns at most
-`MAX_CHART_POINTS = 180` buckets using SQL aggregation, so the UI never receives
-86 400 rows. Audit rows are append-only and hash-chained (each `hash` covers the
+`MAX_CHART_POINTS = 180` buckets over the observed span, so the UI never receives
+86 400 rows. Migration 1 currently creates only `schema_meta`, `metric_sample`
+and `setting`: there are no interventions in this increment, so the `intervention`
+and `grant` shapes above remain reserved for Phase 3 and are not created. When
+implemented, audit rows are append-only and hash-chained (each `hash` covers the
 row and `prev_hash`); the app never issues `UPDATE`/`DELETE` against them. This is
 tamper-evident, not tamper-proof — a local administrator can rewrite the file, and
 the document says so.
@@ -412,54 +416,60 @@ it sampling at 1 s?").
 
 - One `System` refresh per tick; process enumeration every 5 s; volume
   enumeration every 15 s; battery/power state every 30 s.
-- No per-tick allocation beyond the sample and the window slices.
-- The sampler measures its own tick cost and publishes p50/p95/peak; a budget
-  breach is visible in the UI, not hidden.
+- No per-tick allocation beyond the sample, the store queue entry and the window
+  slices; the queue drops the oldest entry rather than blocking the sampler.
+- The dashboard rerenders at 2 s, not on every 1 s sample. The sampler still
+  measures its own tick cost and publishes p50/p95/peak, and the store publishes
+  flush cost, queue depth and drops; a budget breach is visible, not hidden.
 
 ---
 
 ## 6. Persistence and retention
 
-- **Engine:** SQLite via `rusqlite` with the `bundled` feature (MIT; SQLite
-  public domain). WAL journal, `synchronous=NORMAL` for metric rows (losing
-  ≤ 15 s of metrics after a power cut is acceptable), `FULL` for audit rows.
-- **Writer:** a dedicated thread owns the write connection and receives samples
-  through a bounded channel (capacity 64). If the channel is full the sampler
-  drops the oldest pending sample and increments a counter; it never blocks.
-- **Batching:** flush every 15 s or 32 samples, whichever comes first, in one
-  transaction. At 1 s this is ~5 760 rows/hour, ~10–15 MB/day including the
-  index. The dashboard reads through a second connection; WAL lets it proceed
-  during writes.
--**Retention (metrics only):** every 5 minutes, delete `captured_at_ms < now − 24 h`,
-then enforce a hard cap of 120 000 rows, oldest first. The cap is the guarantee;
-the time window is the product promise. `DELETE` is ordered by timestamp and
-never takes the newest row.
+- **Engine:** SQLite via `rusqlite` 0.41 with `bundled` (MIT; SQLite public
+  domain). WAL, `synchronous=NORMAL` for metric rows (losing ≤ 15 s of metrics
+  after a power cut is acceptable), `PRAGMA integrity_check` on open.
+- **Writer:** one dedicated `doctor-store` thread owns the only write
+  connection. The sampler calls a non-blocking observer; a bounded queue
+  (capacity 64) drops the **oldest pending** sample when full, increments a
+  counter, and never backpressures the sampler. The store thread flushes 32
+  samples or 15 s, whichever comes first, in one transaction.
+- **Read path:** the writer publishes a cached snapshot (history, rows, size,
+  queue, drops, flush cost); the UI command clones it. There is intentionally
+  **no second SQLite connection and no database call on the UI thread**. WAL
+  remains available for external readers and tests.
+- **Retention (metrics only):** every 5 minutes delete
+  `captured_at_ms < now − 24 h`, then enforce a hard 120 000-row cap oldest-first.
+  The time window is the product promise; the row cap is the guarantee. The
+  newest row is never deleted.
+- **Storage ceiling:** SQLite’s per-connection `max_page_count` is set from a
+  64 MiB budget. This is a hard stop, not a cleanup policy. Hitting it pauses
+  writes and surfaces `history paused: <reason>`; the UI and rules keep running
+  from the in-memory ring, and the writer retries every 60 s. Nothing is deleted
+  to make room.
+- **Corruption:** on `integrity_check` failure, rename the main file and its
+  `-wal`/`-shm` companions to `metrics.corrupt-<timestamp>.db`, start a fresh
+  database, and report the preserved path. Never silently delete user data.
+- **Migration:** forward-only schema 1 inside a transaction, with
+  `schema_meta.version`; a newer database refuses to open. The schema and version
+  are read before switching journal mode, so a newer file is not rewritten.
+- **Shutdown:** stop the sampler → drain the queue in batches → checkpoint WAL
+  (`TRUNCATE`) → close. A write failure at shutdown is reported, not hidden.
+- **Location:** `%LOCALAPPDATA%\SystemDoctor\metrics.db` (macOS:
+  `~/Library/Application Support/SystemDoctor`, Linux:
+  `$XDG_DATA_HOME/SystemDoctor`).
 
-**When storage pressure is reached:**
+**Measured storage (2026-10-26):** full-detail rows are **742 B/row** in the
+running app and **609 B/row** in the 12-core benchmark. That projects to
+**~64.1 MB / ~52.6 MB per 24 h at 1 s**, against the **25 MB/day** target. The
+64 MiB page cap therefore fits 1 s history but is reached before 24 h at 500 ms.
+The target is published as missed; rollups or compacting the per-core detail are
+the Phase 2 options. Writes measured ~157 MB/day, inside the 250 MB/day budget.
 
-- *Cap reached:* oldest samples are evicted; the newest are always kept. The UI
-  shows the effective retention window if it is shorter than 24 h.
-- *Disk full or write error:* stop writing, keep sampling into the in-memory ring
-  (the UI stays live), surface `history paused: <reason>`, and retry every 60 s.
-  Never delete anything outside the retention policy to make room, and never
-  silently drop the newest sample.
-- *Corruption:* preserve the file, start a new one, and tell the user where the
-  old file is.
-
-Metric rows are disposable by design. Audit rows are not, and have a separate
-policy in §10 and SAFETY.md §8.
-- **Migration:** forward-only numbered files, applied inside a transaction,
-  with `schema_meta.version`. A newer DB than the binary refuses to open with a
-  clear message rather than corrupting data.
-- **Corruption:** `PRAGMA integrity_check` on open; on failure, rename the file
-  to `metrics.corrupt-<ts>.db`, start fresh, and tell the user where the old file
-  is. Never silently delete user data.
-- **Location:** `%LOCALAPPDATA%\SystemDoctor\` (macOS: `~/Library/Application
-  Support/SystemDoctor`, Linux: `$XDG_DATA_HOME/system-doctor`).
-
-Why raw samples and no rollups in Phase 1: 24 h of 1 s rows is ~86 400 rows and
-well under 25 MB. Rollups are a Phase 2 optimisation if measurement shows write
-cost or size matters. The schema leaves room for a `metric_minute` table without
+Why raw samples and no rollups in Phase 1: the approved D3 decision asked for raw
+24 h history first, subject to this measurement. Measurement has now shown the
+size cost; rollups remain the next optimisation rather than a silent change to
+the approved shape. The schema leaves room for a `metric_minute` table without
 breaking the contract.
 
 ---
@@ -676,16 +686,19 @@ safeguards (see ROADMAP Phase 3 and SAFETY.md §7).
 
 ## 12. Dashboard, rendering and notifications
 
-- Polling, not pushed events: the UI calls one command per interval, with one
-  request in flight; it pauses entirely when the window is hidden. If payloads
-  grow (process lists), switch to coalesced events with a sequence number — the
-  contract already carries `seq`.
+- Polling, not pushed events: the UI calls one snapshot command with one request
+  in flight. Presentation runs at **2 s** while sampling stays at the user's
+  1–5 s cadence; a full React render on every 1 s tick was measurable overhead.
+  It pauses entirely when the window is hidden. If payloads grow (process lists),
+  switch to coalesced events with a sequence number — the contract already
+  carries `seq`.
 - Rendering budget is a product constraint, measured (§13). The Phase 1 prototype
   proved the point: infinite animation + per-update transitions cost 10× the
   sampler. Rules: no infinite animations, no transitions on data visualisation,
   no SVG filters/masks/backdrop-filter, no layout animation.
-- Charts come from ≤ 180 downsampled points; the full 24 h history is a query,
-  not a payload.
+- Charts come from ≤ 180 downsampled points, bucketed by the **observed span**
+  rather than the 24 h retention window; the full history is a query, not a
+  payload. The UI reads the writer's cached snapshot, never SQLite directly.
 - The window is destroyed on close. Reopening rebuilds from the store in well
   under a second of data work; first paint is WebView2's cost, measured and
   reported.
@@ -734,6 +747,13 @@ measurement. I/O is read from Windows process I/O counters, not inferred from DB
 size. Any budget miss is published with the phase result, not tuned away by
 changing the window length.
 
+**Store-inclusive measurement (2026-10-26, 603.8 s):** 0.047 % of one core,
+0.0039 % of total, 11.86 MB private, 1.10 MB written (~157 MB/day), 0 WebView2.
+Foreground with 2 s presentation: 1.688–1.716 % (three runs). Store flush:
+243 µs p50 / 441 µs p95 standalone; 848 µs average / 1.38 ms peak in the app.
+DB size is the miss: **52.6 MB/day benchmark, 64.1 MB/day extrapolated from 624
+real rows**, against the 25 MB/day target. The 64 MiB page cap is the hard bound.
+
 ---
 
 ## 14. Test strategy
@@ -761,9 +781,9 @@ not before.
 
 | # | Risk | Impact | Mitigation | Gate |
 |---|---|---|---|---|
-| 1 | WebView2 does not release memory when the window is destroyed | Background budget missed | **Spike verified release in 343–424 ms, zero processes.** Re-check after any Tauri/WebView2 upgrade | Phase 1 budget test |
+| 1 | WebView2 does not release memory when the window is destroyed | Background budget missed | **Measured release in 343–433 ms, zero processes.** Re-check after any Tauri/WebView2 upgrade | Phase 1 budget test |
 | 2 | Tauri tray/event-loop bugs on Windows | No background mode | Pin current Tauri + tray-icon; test close/reopen/quit 20×; allow explicit Quit path | Phase 1 lifecycle test |
-| 3 | SQLite writes cause I/O spikes on low-end machines | Perceived slowdown, SSD wear | Batch 15 s, WAL, measure bytes/day; escalate to rollups if > 25 MB/day | Phase 1 measurement |
+| 3 | SQLite writes cause I/O spikes on low-end machines | Perceived slowdown, SSD wear | Batch 15 s, WAL; measured 157 MB writes/day and **52–64 MB DB/day**, over the 25 MB target. Escalate to compact detail or rollups in Phase 2; 64 MiB page cap bounds the file | Phase 1 measurement (miss recorded) |
 | 4 | Rule false positives on dev/virtualised machines | Loss of trust | Sustained windows, gap splitting, confidence basis, visible evidence, per-rule disable, feedback captured in audit | Phase 2 |
 | 5 | Process CPU semantics differ from Task Manager | Credibility | Compute our own deltas, document method, cross-check against Task Manager during acceptance | Phase 1 |
 | 6 | Security checks misreport (GPO, third-party AV, WMI gaps) | Dangerous advice | Unknown ≠ bad; cite source; two-source confirmation for "disabled"; no auto-remediation | Phase 3 |
@@ -788,63 +808,55 @@ not before.
 | D4 | First remediation is **not** startup management. It is an application-owned, harmless, reversible setting (`settings.snooze_notifications`) that exercises the full pipeline. Startup management moves later with its own safeguards. | **Approved and revised.** See §10, SAFETY.md §7, ROADMAP Phase 3. |
 | D7 | Initialise git and commit Phase 0 before product code changes. `.gitignore` covers generated artifacts, secrets and local diagnostic data. | **Approved.** Done before spike code. |
 
-### 16.2 Open — not approved, and not assumed
+### 16.2 Approved after the lifecycle-spike review (2026-10-26)
 
-**D2 — Dashboard direction.**
+**D2 — Dashboard direction.** Should Phase 1 extend the current dashboard's
+visual system — the three-column layout, near-black/cyan palette, typography and
+hand-written CSS — rather than commission a replacement design?
 
-> Should Phase 1 extend the current dashboard's visual system — the three-column
-> layout, near-black/cyan palette, typography and hand-written CSS — rather than
-> commission a replacement design?
+**Approved: extend it.** The history and engine surfaces were added to the same
+components; no redesign. A redesign would change component structure without
+improving the data contracts.
 
-**Recommendation:** extend it. Only additive surfaces are needed (history range,
-process panel, finding detail, tray state). A redesign would change component
-structure but not the data contracts.
+**D5 — Notification defaults.** Critical-only notifications enabled by default,
+no sound, a 30-minute per-rule cooldown, a global cap of five per hour, and quiet
+hours off until configured?
 
-**D5 — Notification defaults.**
+**Approved as written.** Notifications are not implemented in this increment;
+the policy remains the requirement for the notification step. Warnings and info
+remain dashboard-only.
 
-> Should critical-only notifications be enabled by default, with no sound, a
-> 30-minute per-rule cooldown, a global cap of five per hour, and quiet hours off
-> until the user configures them?
+**D6 — Autostart.** Off by default and offered only as an explicit opt-in in
+Phase 2, starting in the tray without a window?
 
-**Recommendation:** yes. Background monitoring that cannot report a critical
-event is pointless; the cooldown prevents repetition; silent operation respects
-focus. Warnings and info remain dashboard-only either way.
+**Approved as written.** No autostart code exists yet; the tray process is
+launched manually. Registering without a user decision remains forbidden.
 
-**D6 — Autostart.**
-
-> Should autostart be off by default and offered only as an explicit opt-in in
-> Phase 2, starting in the tray without opening a window?
-
-**Recommendation:** yes. Registering into startup without a user decision is
-malware behaviour, and an opt-in is visible and reversible.
-
-Until these three are approved, the implementation uses the recommended values
-behind a single settings object, so changing them is a constant, not a refactor —
-but the defaults are not treated as approved.
-
-Two decisions I have made because they are reversible and forced by the targets,
-noting them explicitly rather than silently: the tray-resident single process
-(§2) and moving the `sysinfo` collector out of `doctor-core` into
-`doctor-platform` (§3).
+Two implementation decisions were made because they are reversible and forced by
+the targets, and are recorded rather than hidden: the tray-resident single
+process (§2) and moving the `sysinfo` collector out of `doctor-core` into
+`doctor-platform` (§3). Both are now implemented.
 
 ---
 
-## 17. Phase 1 scope (spike done; remainder awaiting authorisation)
+## 17. Phase 1 scope (lifecycle + store/platform done; remainder awaiting authorisation)
 
-The lifecycle/budget spike verified item 1 and the resource targets (§17.2).
-The remaining work:
+Status:
 
-1. Tray-resident lifecycle: close destroys the window, sampling continues, quit
-   stops cleanly; single instance.
-2. Adaptive 1–5 s sampling with gap handling and visible effective interval.
-3. SQLite 24 h history with retention, restart recovery and a chart that reads
-   from the store.
-4. Process metrics (top CPU/memory, counts) at a 5 s cadence, in memory only.
-5. Four rules: the existing three plus `process.sustained_cpu_consumer` as
-   corroboration; gap-aware windows; `limitations` on every finding.
-6. Critical-only notifications with cooldown and dedupe.
-7. Measured background budgets with the window closed.
-8. Tests and CI for the above.
+1. **Tray-resident lifecycle — done.** Close destroys the window, sampling
+   continues, Quit stops cleanly; single instance.
+2. **Adaptive 1–5 s sampling and gap-aware windows — partial.** Configurable
+   sampling exists, but there is no adaptive policy and the rule windows do not
+   split at gaps. Effective interval is carried by the sampler, not yet shown in
+   every stored sample.
+3. **SQLite 24 h history — done.** Retention, restart recovery, hard caps,
+   corruption recovery and a chart fed by the writer snapshot.
+4. **Process metrics — not started.** Top CPU/memory at a 5 s cadence.
+5. **Rules — partial.** Three existing rules; process corroboration,
+   `limitations`, and gap splitting remain.
+6. **Notifications — not started.** D5 policy approved; no delivery code.
+7. **Measured background budgets — done** for the store build (§17.3).
+8. **Tests and CI — partial.** All local checks and a 20-cycle soak pass; no CI.
 
 Explicitly **not** in Phase 1: security auditing, any write action, elevation,
 autostart, GPU/thermal sensors, macOS/Linux.
@@ -853,21 +865,21 @@ autostart, GPU/thermal sensors, macOS/Linux.
 
 Each step ends with a measurement or a test, not a demo.
 
-1. **Lifecycle spike** — **done (§17.2).** Tray, destroy-on-close, single
-   instance, WebView2 exit and closed-window RSS/CPU all measured before the
-   store is written.
-2. **Store** — migration 1, writer thread, batching, retention, restart,
-   corruption recovery.
-3. **Platform crate** — move the collector, add contract tests.
-4. **Process metrics** — 5 s cadence; measure tick p95 with enumeration.
+1. **Lifecycle spike** — **done (§17.2).**
+2. **Store** — **done.** Migration 1, writer thread, batching, retention,
+   restart, corruption recovery, hard caps (§17.3).
+3. **Platform crate** — **done.** The collector moved, contract tests run against
+   real counters.
+4. **Process metrics** — next, 5 s cadence; measure tick p95 with enumeration.
 5. **Rules** — gap-aware windows and `limitations`; extend fixtures.
 6. **Notifications** — policy with an injected clock; verify Windows delivery.
-7. **Dashboard** — history from SQLite, process panel, tray controls, evidence.
-8. **Evidence of cost** — `measure-bg.ps1`, soak run, Windows CI; publish numbers.
+7. **Dashboard** — process panel, tray controls, full evidence (history is wired).
+8. **Evidence of cost** — Windows CI and longer soak; publish numbers.
 
-Step 1 passed, so steps 2–8 stand as written. The remaining risk is not the tray
-model; it is whether the store and rule expansion fit inside the measured
-headroom.
+The remaining risk is no longer the tray or the store boundary. It is whether
+process enumeration, gap-aware rules and notifications fit inside the measured
+headroom, and whether the 25 MB/day storage target is accepted or replaced by
+rollups.
 
 ### 17.2 Spike result (verified)
 
@@ -889,3 +901,22 @@ Ten close/reopen cycles passed with no duplicate window and no orphan process.
 The background budget passes with margin. Foreground is **4 / 5 runs**: one run
 reached 3.05 % against the 3 % target and is recorded as a miss, not averaged
 away. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.2.
+
+### 17.3 Store/platform result (verified)
+
+| Measurement | Result |
+|---|---|
+| 20-cycle soak with store | 20/20; close 343–433 ms; reopen 446–654 ms; quit 531 ms, exit 0 |
+| Background, 603.8 s | 0.047 % one core / 0.0039 % total; 11.86 MB; 0 WebView2 |
+| Process writes | 1.10 MB / 603.8 s (~157 MB/day) |
+| DB after checkpoint | 462 848 B for 624 rows (~742 B/row) |
+| Projected 24 h DB at 1 s | **~64.1 MB** (benchmark: 52.6 MB) vs 25 MB target — **miss** |
+| Store flush | 243 µs p50 / 441 µs p95 standalone; 848 µs avg / 1.38 ms peak in app |
+| Queue | 64 slots; observed 10 pending; 0 dropped; 0 clock rejects |
+| Foreground, 2 s presentation | 1.688–1.716 % tree CPU; all pass |
+| Foreground, 1 s presentation | 1.881–1.882 % tree CPU; all pass |
+
+Tests cover migrations, restart/sequence continuity, retention boundary, row and
+page caps, storage-full pause, corruption preservation, unavailable paths,
+shutdown flush, queue saturation, backwards clocks, gaps, concurrent reads and
+chart bucketing. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.3.

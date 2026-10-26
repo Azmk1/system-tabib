@@ -8,12 +8,8 @@ repository.workspace = true
 
 [dependencies]
 serde = { workspace = true }
-# Only the collectors we actually use. `sysinfo` is MIT and is the single
-# cross-platform source of truth for CPU / memory / disk numbers.
-sysinfo = { version = "0.39.6", default-features = false, features = [
-    "system",
-    "disk",
-] }
+# No sysinfo, no windows, no rusqlite, no tauri. Platform adapters depend on
+# core, never the other way around.
 
 [dev-dependencies]
 serde_json = { workspace = true }

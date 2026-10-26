@@ -15,9 +15,10 @@ Reuse and licence survey, runtime choice, process model, module boundaries, data
 contracts, safety model, budgets, risk register, phase plan.
 
 **Review outcome:** conditionally approved. D1, D3, D4 and D7 accepted; D4 revised
-to an app-owned setting; D2, D5 and D6 remain open. The required revisions
-(consent vs authorization, budget definitions, separate retention, privilege
-boundary) are applied. A lifecycle/budget feasibility spike was authorised.
+to an app-owned setting. The required revisions (consent vs authorization, budget
+definitions, separate retention, privilege boundary) were applied, and a
+lifecycle/budget feasibility spike was authorised. After that spike, D2, D5 and D6
+were approved as recommended (see **Decisions** below).
 
 **Gate:**
 
@@ -36,8 +37,10 @@ boundary) are applied. A lifecycle/budget feasibility spike was authorised.
 
 | 11 | Review revisions applied: consent vs authorization, both CPU units, separate retention, privilege boundary, revised first action | `SAFETY.md` §4, §7, §8, §10.1; `ARCHITECTURE.md` §6, §13, §16 |
 
-**Open decisions:** D2 (dashboard direction), D5 (notification defaults), D6
-(autostart) in `ARCHITECTURE.md` §16.2. They are not treated as approved.
+**Decisions:** D2 (extend the dashboard), D5 (critical-only silent notifications,
+30 min cooldown, 5/hour cap, quiet hours off) and D6 (autostart off; explicit
+opt-in in Phase 2) were **approved after the spike review** (2026-10-26). See
+`ARCHITECTURE.md` §16.2. D5/D6 remain unimplemented.
 
 ---
 
@@ -45,8 +48,6 @@ boundary) are applied. A lifecycle/budget feasibility spike was authorised.
 
 **Goal:** a monitor that is genuinely resident, genuinely cheap, and trustworthy
 enough to leave running.
-
-Scope:
 
 **Spike result (verified, 2026-10-26):** tray present and resident; close destroys
 the dashboard and **all 6 WebView2 processes in 343–424 ms** while sampling
@@ -57,45 +58,54 @@ written, 0 WebView2 processes**. Foreground tree: median 2.02 % one core,
 Background budgets pass; foreground is marginal. Evidence: `docs/PROGRESS.md`
 §3.2.
 
-No store, process expansion, security or remediation work is authorised until
-the spike is reviewed.
+The store/platform increment is complete: SQLite 24 h history, retention, hard
+caps, restart recovery, the `doctor-platform` extraction, a 20-cycle soak and a
+10-minute background measurement are recorded in `docs/PROGRESS.md` §3.3. Process
+expansion, notifications and the remaining rule work are still not authorised.
 
-**Remaining Phase 1 (not started):**
+**Completed in this increment:**
 
-Scope:
-
-- Tray-resident lifecycle: close destroys the dashboard window, sampling
-  continues, explicit Quit stops cleanly, second launch focuses the first.
-- Adaptive 1–5 s sampling with hysteresis, gap detection, effective interval in
-  every sample.
+- Tray-resident lifecycle (verified again over 20 cycles with the store attached).
 - SQLite (rusqlite bundled, WAL) 24 h history: batched writes, retention sweep,
-  row cap, restart recovery, chart from store.
+  row/page caps, restart recovery, chart from the writer snapshot.
+- Platform extraction: `SysCollector` in `doctor-platform`, core free of
+  `sysinfo`, real-counter contract tests preserved.
+- 20-cycle lifecycle soak, 603.8 s background run, six foreground runs, queue and
+  flush-latency measurement.
+
+**Remaining Phase 1 (not authorised / partial):**
+
+- Adaptive 1–5 s sampling with hysteresis, gap-aware rule windows and effective
+  interval carried with each sample.
 - Process metrics: total counts, top-5 CPU, top-5 memory at a 5 s cadence, in
   memory only.
 - Rules: three existing sustained rules (gap-aware, with `limitations`) plus
   `process.sustained_cpu_consumer` as corroborating evidence.
 - Critical-only notifications with per-rule cooldown, global rate limit and a
   "why no notification?" explanation.
-- Budget harness for the closed-window configuration; CI on Windows.
+- CI on Windows and a longer soak.
 
 **Gate:**
 
 1. With the dashboard closed at 1 s: ≤ 1 % of one core (10-min mean) and
    ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
-   **Verified by the spike: 0.041 %, 10.4 MB, zero processes.**
+   **Verified with the store: 0.047 %, 11.86 MB, zero processes over 603.8 s.**
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
-   quit completes in < 2 s. **10 cycles verified; 20-cycle run still due with the
-   store attached.**
+   quit completes in < 2 s. **Verified: 20/20, 343–433 ms close, 531 ms quit,
+   exit 0, no WebView2 survivors.**
 3. History survives restart; rows older than 24 h are gone within 5 min; DB
    ≤ 25 MB/day; p95 tick < 5 ms with process sampling.
+   **Partial: restart/retention/caps verified; DB size is 52–64 MB/day, a recorded
+   miss; process sampling still absent.**
 4. A single-sample spike and a sleep/resume gap each produce no finding; tests
-   prove both.
+   prove both. **Partial: storage records the gap; rules do not split on it yet.**
 5. A critical finding produces exactly one notification in 30 min; warnings never
-   notify.
+   notify. **Not started (D5 approved).**
 6. `cargo fmt`, `clippy -D warnings`, `cargo test`, `tsc`, `vite build` all clean;
-   no runtime network connection (verified, not assumed).
+   no runtime network connection (verified, not assumed). **Local checks clean;
+   no CI; network capture still open.**
 7. Every finding in the UI shows evidence, window, confidence basis and
-   limitations.
+   limitations. **Partial: `limitations` absent.**
 
 **Not in Phase 1:** any write action, security checks, elevation, autostart, GPU
 or thermal sensors, macOS/Linux.

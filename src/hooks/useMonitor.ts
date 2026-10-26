@@ -5,6 +5,12 @@ import type { DashboardState } from '../lib/types';
 
 const FALLBACK_INTERVAL_MS = 1_000;
 const HIDDEN_POLL_MS = 2_000;
+/**
+ * Presentation cadence, deliberately slower than the sampler. The engine still
+ * collects and diagnoses at 1 s; rerendering the whole dashboard on every tick
+ * was the largest avoidable foreground cost in the spike.
+ */
+const UI_REFRESH_MS = 2_000;
 
 export interface MonitorHook {
   state: DashboardState | null;
@@ -34,9 +40,10 @@ export function useMonitor(): MonitorHook {
 
     const schedule = () => {
       if (stopped) return;
-      const base = intervalRef.current > 0 ? intervalRef.current : FALLBACK_INTERVAL_MS;
+      const sampling = intervalRef.current > 0 ? intervalRef.current : FALLBACK_INTERVAL_MS;
+      const visibleCadence = Math.max(UI_REFRESH_MS, sampling);
       const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-      timer = setTimeout(tick, hidden ? Math.max(HIDDEN_POLL_MS, base) : base);
+      timer = setTimeout(tick, hidden ? Math.max(HIDDEN_POLL_MS, visibleCadence) : visibleCadence);
     };
 
     const tick = async () => {

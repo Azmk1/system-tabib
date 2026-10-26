@@ -4,6 +4,21 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Static facts about the machine, read once at startup by a platform adapter.
+/// This lives in the core because it is part of the dashboard contract, not an
+/// operating-system implementation detail.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformInfo {
+    pub os_name: String,
+    pub os_version: String,
+    pub kernel_version: String,
+    pub host_name: String,
+    pub cpu_brand: String,
+    pub core_count: usize,
+    pub total_memory_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CpuMetrics {

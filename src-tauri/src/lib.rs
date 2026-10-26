@@ -4,14 +4,18 @@
 //! WebView2's process group can exit) while the sampler keeps running in the
 //! tray process. Quit is a separate, explicit operation.
 //!
-//! This is the Phase 1 feasibility spike: no store, no process metrics, no
-//! remediation. The only non-product code is the env-gated status file used by
-//! the measurement harness, marked `spike:` below.
+//! Phase 1 now persists telemetry through `doctor-store`; the sampler still
+//! knows nothing about SQLite. Process metrics, security checks and remediation
+//! are deliberately absent. The env-gated status file is measurement tooling,
+//! not product code, and is marked `spike:` below.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use doctor_core::{DashboardState, MonitorConfig, MonitorHandle};
+use doctor_core::{DashboardState, MonitorConfig, MonitorHandle, SampleObserver};
+use doctor_platform::SysCollector;
+use doctor_store::{StoreConfig, StoreHandle, StoreState, StoreStatus, default_db_path, start};
+use serde::Serialize;
 use tauri::{
     AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem},
@@ -35,6 +39,7 @@ impl MonitorSlot {
 
 struct AppState {
     monitor: Mutex<MonitorSlot>,
+    store: Mutex<Option<StoreHandle>>,
 }
 
 impl AppState {
@@ -43,18 +48,75 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn lock_store(&self) -> std::sync::MutexGuard<'_, Option<StoreHandle>> {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[derive(Serialize)]
+struct DashboardPayload {
+    #[serde(flatten)]
+    state: DashboardState,
+    store: StoreStatus,
 }
 
 #[tauri::command]
-fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardState, String> {
-    let slot = state.lock();
-    match &slot.handle {
-        Some(handle) => Ok(handle.dashboard()),
-        None => Err(slot
-            .startup_error
-            .clone()
-            .unwrap_or_else(|| "the monitoring service is not running".into())),
-    }
+fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, String> {
+    let dashboard = {
+        let slot = state.lock();
+        match &slot.handle {
+            Some(handle) => handle.dashboard(),
+            None => {
+                return Err(slot
+                    .startup_error
+                    .clone()
+                    .unwrap_or_else(|| "the monitoring service is not running".into()));
+            }
+        }
+    };
+
+    // Snapshot only: the writer thread owns the connection, so this command
+    // never touches SQLite on the UI thread.
+    let snapshot = state.lock_store().as_ref().map(StoreHandle::snapshot);
+    let (history, store) = match snapshot {
+        Some(snapshot) if snapshot.status.state != StoreState::Unavailable => {
+            (snapshot.history, snapshot.status)
+        }
+        Some(snapshot) => (dashboard.history.clone(), snapshot.status),
+        None => (
+            dashboard.history.clone(),
+            StoreStatus {
+                state: StoreState::Unavailable,
+                message: Some("history store was not initialised".into()),
+                path: String::new(),
+                rows: 0,
+                oldest_ms: None,
+                db_bytes: 0,
+                pending: 0,
+                peak_pending: 0,
+                queue_capacity: 0,
+                dropped: 0,
+                clock_rejected: 0,
+                last_flush_ms: None,
+                flush_count: 0,
+                last_flush_micros: 0,
+                avg_flush_micros: 0,
+                peak_flush_micros: 0,
+                retention_ms: doctor_store::RETENTION_MS,
+            },
+        ),
+    };
+
+    Ok(DashboardPayload {
+        state: DashboardState {
+            history,
+            ..dashboard
+        },
+        store,
+    })
 }
 
 #[tauri::command]
@@ -161,15 +223,25 @@ fn start_spike_status(app: &AppHandle) {
                         }
                         None => (0, 0, 0, 0),
                     };
+                let store_json = handle
+                    .try_state::<AppState>()
+                    .and_then(|state| {
+                        let store = state.lock_store();
+                        store
+                            .as_ref()
+                            .and_then(|handle| serde_json::to_string(&handle.snapshot().status).ok())
+                    })
+                    .unwrap_or_else(|| "null".into());
                 let body = format!(
-                    "{{\"pid\":{},\"samples\":{},\"uptimeMs\":{},\"avgTickMicros\":{},\"peakTickMicros\":{},\"windowOpen\":{},\"atMs\":{}}}\n",
+                    "{{\"pid\":{},\"samples\":{},\"uptimeMs\":{},\"avgTickMicros\":{},\"peakTickMicros\":{},\"windowOpen\":{},\"atMs\":{},\"store\":{}}}\n",
                     std::process::id(),
                     samples,
                     uptime_ms,
                     avg_micros,
                     peak_micros,
                     handle.get_webview_window("main").is_some(),
-                    now_ms()
+                    now_ms(),
+                    store_json
                 );
                 if let Err(error) = std::fs::write(&path, body) {
                     eprintln!("system-doctor: spike status write failed: {error}");
@@ -198,6 +270,7 @@ pub fn run() {
         }))
         .manage(AppState {
             monitor: Mutex::new(MonitorSlot::stopped()),
+            store: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard_state,
@@ -207,9 +280,35 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            let started = MonitorHandle::start(MonitorConfig::default());
+            let (store, opened) = start(default_db_path(), StoreConfig::default());
+            match &opened {
+                Ok(open) => {
+                    if let Some(backup) = &open.recovered_from {
+                        eprintln!(
+                            "system-doctor: corrupt history preserved at {}; started a new database",
+                            backup.display()
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("system-doctor: history unavailable: {error}");
+                }
+            }
+            let starting_seq = opened
+                .as_ref()
+                .map_or(0, |open| open.next_seq.saturating_sub(1));
+            let sender = store.sender();
+            let observer: SampleObserver = Arc::new(move |sample, interval_ms| {
+                sender.enqueue(sample, interval_ms);
+            });
+            let started = MonitorHandle::start_observed(
+                MonitorConfig::default(),
+                SysCollector::new_at_seq(starting_seq),
+                Some(observer),
+            );
             {
                 let state = app.state::<AppState>();
+                *state.lock_store() = Some(store);
                 let mut slot = state.lock();
                 match started {
                     Ok(monitor) => {
@@ -264,11 +363,18 @@ pub fn run() {
         }
         RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
-                let mut slot = state.lock();
-                if let Some(mut monitor) = slot.handle.take() {
-                    monitor.shutdown();
+                // Stop the producer before the consumer, then flush and close
+                // the store. This is the shutdown order in ARCHITECTURE §2.2.
+                {
+                    let mut slot = state.lock();
+                    if let Some(mut monitor) = slot.handle.take() {
+                        monitor.shutdown();
+                    }
+                    slot.startup_error = Some("the monitoring service has stopped".into());
                 }
-                slot.startup_error = Some("the monitoring service has stopped".into());
+                if let Some(mut store) = state.lock_store().take() {
+                    store.shutdown();
+                }
             }
         }
         _ => {}

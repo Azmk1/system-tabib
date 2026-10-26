@@ -1,5 +1,5 @@
 import { Panel, Stat } from './Panel';
-import { formatDuration, formatInterval, formatMicros } from '../lib/format';
+import { formatBytes, formatDuration, formatInterval, formatMicros } from '../lib/format';
 import type { DashboardState } from '../lib/types';
 
 const INTERVALS = [500, 1_000, 2_000, 5_000] as const;
@@ -55,6 +55,22 @@ export function EnginePanel({ state }: { state: DashboardState }) {
         <Stat label="Session" value={formatDuration(uptimeMs)} hint="since app start" />
         <Stat label="Source" value={<span className="stat__value--small">{engine.dataSource}</span>} />
       </div>
+      <div className="stats-row">
+        <Stat
+          label="History"
+          value={`${state.store.rows.toLocaleString()} rows`}
+          hint={`${formatBytes(state.store.dbBytes)} · ${formatDuration(state.store.retentionMs)} retained`}
+        />
+        <Stat
+          label="Store"
+          value={<span className="stat__value--small">{state.store.state}</span>}
+          hint={
+            state.store.flushCount > 0
+              ? `${formatMicros(state.store.avgFlushMicros)} flush avg · ${state.store.dropped} dropped`
+              : `${state.store.pending} pending · ${state.store.dropped} dropped`
+          }
+        />
+      </div>
       <dl className="kv">
         <div>
           <dt>Host</dt>
@@ -74,7 +90,8 @@ export function EnginePanel({ state }: { state: DashboardState }) {
         </div>
       </dl>
       <p className="muted muted--xs">
-        Local only. No network access, no telemetry, no account. Nothing is written outside this window.
+        Local only. History is a bounded 24-hour SQLite file on this machine. No network access, no telemetry,
+        no account.
       </p>
     </Panel>
   );

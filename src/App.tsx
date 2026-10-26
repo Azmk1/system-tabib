@@ -28,7 +28,7 @@ export default function App() {
       )}
 
       <footer className="footer">
-        <span>System Doctor · Phase 1 lifecycle spike · read-only</span>
+        <span>System Doctor · Phase 1 · local history · read-only</span>
         <span>close → tray · quit stops monitoring · no network</span>
       </footer>
     </div>
@@ -57,6 +57,12 @@ function Dashboard({ state, error, pending, onChangeInterval }: DashboardProps) 
       {error ? (
         <p className="banner" role="status">
           {error} — showing the last successful reading.
+        </p>
+      ) : null}
+      {state.store.state !== 'running' ? (
+        <p className="banner banner--store" role="status">
+          History {state.store.state}: {state.store.message ?? 'no reason reported'} — live readings continue
+          {state.store.dropped > 0 ? `; ${state.store.dropped} samples were not queued` : ''}.
         </p>
       ) : null}
 

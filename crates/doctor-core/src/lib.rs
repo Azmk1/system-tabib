@@ -9,14 +9,13 @@
 //!  (sysinfo)               bounded history      (deterministic)       (evidence)
 //! ```
 //!
-//! * [`collector`] is the only module that touches the operating system.
 //! * [`metrics`] is the boundary: platform adapters produce these types.
 //! * [`rules`] is pure and deterministic: same samples in, same report out.
-//! * [`service`] owns the sampling thread and the bounded history.
+//! * [`service`] owns the sampling thread and the bounded history; a platform
+//!   crate supplies the [`Collector`] implementation.
 //!
-//! No network, no telemetry, no AI, no persistence.
+//! No OS API, network, telemetry, AI, SQLite or Tauri is reachable from here.
 
-pub mod collector;
 pub mod config;
 pub mod diagnosis;
 pub mod fixtures;
@@ -27,5 +26,9 @@ pub mod service;
 
 pub use config::MonitorConfig;
 pub use diagnosis::{Confidence, DiagnosticReport, Evidence, Finding, HealthStatus, Severity};
-pub use metrics::{CpuMetrics, DiskMetrics, HistoryPoint, MemoryMetrics, MetricSample};
-pub use service::{DashboardState, EngineInfo, MonitorHandle, SamplerStats};
+pub use metrics::{
+    CpuMetrics, DiskMetrics, HistoryPoint, MemoryMetrics, MetricSample, PlatformInfo,
+};
+pub use service::{
+    Collector, DashboardState, EngineInfo, MonitorHandle, SampleObserver, SamplerStats,
+};

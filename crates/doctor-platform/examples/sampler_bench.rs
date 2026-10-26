@@ -2,7 +2,7 @@
 //! from here, not from assumptions.
 //!
 //! ```sh
-//! cargo run --release -p doctor-core --example sampler_bench
+//! cargo run --release -p doctor-platform --example sampler_bench
 //! ```
 //!
 //! It drives the real sampler (real OS counters, no fixtures), reports the cost
@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use doctor_core::{MonitorConfig, MonitorHandle};
+use doctor_platform::SysCollector;
 
 fn main() {
     let run_for = Duration::from_secs(10);
@@ -21,7 +22,7 @@ fn main() {
         history_capacity: 120,
     };
 
-    let mut monitor = match MonitorHandle::start(config) {
+    let mut monitor = match MonitorHandle::start(config, SysCollector::new()) {
         Ok(handle) => handle,
         Err(error) => {
             eprintln!("could not start the monitor: {error}");

@@ -16,12 +16,23 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::collector::{PlatformInfo, SysCollector};
 use crate::config::MonitorConfig;
 use crate::diagnosis::DiagnosticReport;
 use crate::history::{MAX_CHART_POINTS, MetricHistory};
-use crate::metrics::{HistoryPoint, MetricSample};
+use crate::metrics::{HistoryPoint, MetricSample, PlatformInfo};
 use crate::rules;
+
+/// What the sampler needs from an operating-system adapter. The core owns the
+/// loop and the domain; a platform crate owns the counters.
+pub trait Collector: Send + 'static {
+    fn platform_info(&self) -> PlatformInfo;
+    fn collect(&mut self) -> MetricSample;
+}
+
+/// Optional non-blocking side-channel for persistence. It is called on the
+/// sampler thread, so an implementation must only enqueue and return; it must
+/// never do I/O or take a lock held by the UI.
+pub type SampleObserver = Arc<dyn Fn(MetricSample, u64) + Send + Sync>;
 
 /// Provenance of the numbers, shown in the UI so the data source is never a
 /// mystery.
@@ -163,6 +174,10 @@ impl Control {
         }
     }
 
+    fn interval_ms(&self) -> u64 {
+        self.lock().interval_ms
+    }
+
     fn set_interval(&self, interval_ms: u64) {
         self.lock().interval_ms = interval_ms;
         self.lock().wake = true;
@@ -189,9 +204,19 @@ impl MonitorHandle {
     /// Performs the one-time platform enumeration, then starts sampling in the
     /// background. Returns an error instead of panicking if the thread cannot be
     /// created.
-    pub fn start(config: MonitorConfig) -> Result<Self, String> {
+    pub fn start<C: Collector>(config: MonitorConfig, collector: C) -> Result<Self, String> {
+        Self::start_observed(config, collector, None)
+    }
+
+    /// Same as [`Self::start`], plus an optional observer called once per tick.
+    /// Used by the shell to feed the SQLite writer without letting the sampler
+    /// know that persistence exists.
+    pub fn start_observed<C: Collector>(
+        config: MonitorConfig,
+        collector: C,
+        observer: Option<SampleObserver>,
+    ) -> Result<Self, String> {
         let config = config.sanitized();
-        let collector = SysCollector::new();
         let platform = collector.platform_info();
 
         let shared = Arc::new(RwLock::new(Shared {
@@ -206,7 +231,9 @@ impl MonitorHandle {
         let sampler_control = Arc::clone(&control);
         let sampler = thread::Builder::new()
             .name("doctor-sampler".into())
-            .spawn(move || sampler_loop(collector, sampler_shared, sampler_control))
+            .spawn(move || {
+                sampler_loop(collector, sampler_shared, sampler_control, observer);
+            })
             .map_err(|e| format!("could not start sampler thread: {e}"))?;
 
         Ok(Self {
@@ -268,11 +295,20 @@ impl Drop for MonitorHandle {
     }
 }
 
-fn sampler_loop(mut collector: SysCollector, shared: Arc<RwLock<Shared>>, control: Arc<Control>) {
+fn sampler_loop<C: Collector>(
+    mut collector: C,
+    shared: Arc<RwLock<Shared>>,
+    control: Arc<Control>,
+    observer: Option<SampleObserver>,
+) {
     while control.wait_for_tick() {
         let started = Instant::now();
         let sample = collector.collect();
         let micros = started.elapsed().as_micros() as u64;
+
+        if let Some(observer) = observer.as_ref() {
+            observer(sample.clone(), control.interval_ms());
+        }
 
         let mut state = shared.write().unwrap_or_else(|e| e.into_inner());
         state.history.push(sample);
@@ -286,6 +322,34 @@ fn sampler_loop(mut collector: SysCollector, shared: Arc<RwLock<Shared>>, contro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct TestCollector {
+        seq: u64,
+    }
+
+    impl Collector for TestCollector {
+        fn platform_info(&self) -> PlatformInfo {
+            PlatformInfo {
+                os_name: "Test OS".into(),
+                os_version: "1".into(),
+                kernel_version: "1".into(),
+                host_name: "test-host".into(),
+                cpu_brand: "Test CPU".into(),
+                core_count: 1,
+                total_memory_bytes: 1024,
+            }
+        }
+
+        fn collect(&mut self) -> MetricSample {
+            self.seq += 1;
+            let mut sample = crate::fixtures::Scenarios::new().count(1).build().remove(0);
+            sample.seq = self.seq;
+            sample.captured_at_ms = 1_700_000_000_000 + self.seq * 1_000;
+            sample
+        }
+    }
 
     #[test]
     fn average_tick_cost_is_a_bounded_moving_average() {
@@ -303,7 +367,8 @@ mod tests {
 
     #[test]
     fn set_interval_is_reported_back_sanitized() {
-        let mut monitor = MonitorHandle::start(MonitorConfig::default()).expect("monitor");
+        let mut monitor = MonitorHandle::start(MonitorConfig::default(), TestCollector::default())
+            .expect("monitor");
         assert_eq!(monitor.set_interval(1), crate::config::MIN_INTERVAL_MS);
         assert_eq!(
             monitor.dashboard().config.interval_ms,
@@ -315,10 +380,13 @@ mod tests {
 
     #[test]
     fn shutdown_is_prompt_even_with_a_long_interval() {
-        let mut monitor = MonitorHandle::start(MonitorConfig {
-            interval_ms: 30_000,
-            ..MonitorConfig::default()
-        })
+        let mut monitor = MonitorHandle::start(
+            MonitorConfig {
+                interval_ms: 30_000,
+                ..MonitorConfig::default()
+            },
+            TestCollector::default(),
+        )
         .expect("monitor");
         let started = Instant::now();
         monitor.shutdown();
@@ -327,5 +395,27 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "shutdown took {elapsed:?}; the sampler is not interruptible"
         );
+    }
+
+    #[test]
+    fn observer_receives_ticks_without_becoming_the_sampler() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let observer_seen = Arc::clone(&seen);
+        let observer: SampleObserver = Arc::new(move |_sample, interval_ms| {
+            assert_eq!(interval_ms, 500);
+            observer_seen.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut monitor = MonitorHandle::start_observed(
+            MonitorConfig {
+                interval_ms: 500,
+                ..MonitorConfig::default()
+            },
+            TestCollector::default(),
+            Some(observer),
+        )
+        .expect("monitor");
+        thread::sleep(Duration::from_millis(1_400));
+        monitor.shutdown();
+        assert!(seen.load(Ordering::Relaxed) >= 2);
     }
 }

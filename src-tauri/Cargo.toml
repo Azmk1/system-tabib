@@ -22,6 +22,8 @@ tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
 doctor-core = { workspace = true }
+doctor-platform = { workspace = true }
+doctor-store = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "2.12.5", features = ["tray-icon"] }

@@ -34,6 +34,7 @@ const EXPRESSIONS = {
     cores: document.querySelectorAll('.cores__bar').length,
     quitButton: !!document.querySelector('.topbar__quit'),
     engine: (document.querySelector('.panel--engine')?.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+    sparklinePoints: Array.from(document.querySelectorAll('.sparkline__line')).map((path) => (path.getAttribute('d')?.match(/[ML]/g) ?? []).length),
     scrollHeight: document.documentElement.scrollHeight,
     viewport: [window.innerWidth, window.innerHeight]
   })`,

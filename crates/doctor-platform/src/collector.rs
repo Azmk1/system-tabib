@@ -6,23 +6,8 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use doctor_core::{CpuMetrics, DiskMetrics, MemoryMetrics, MetricSample, PlatformInfo};
 use sysinfo::{Disks, System};
-
-use crate::metrics::{CpuMetrics, DiskMetrics, MemoryMetrics, MetricSample};
-
-/// Static facts about the machine, read once at startup.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlatformInfo {
-    pub os_name: String,
-    pub os_version: String,
-    pub kernel_version: String,
-    pub host_name: String,
-    pub cpu_brand: String,
-    pub core_count: usize,
-    pub total_memory_bytes: u64,
-}
 
 /// Volume capacity is a slow-moving fact, and enumerating volumes is the most
 /// expensive part of a tick — on Windows an unreachable mapped network share can
@@ -61,6 +46,14 @@ impl SysCollector {
             seq: 0,
             disks_refreshed_at: None,
         }
+    }
+
+    /// Continues a sequence from a previous process so stored primary keys stay
+    /// unique across restarts. The caller gets the base from the store.
+    pub fn new_at_seq(seq: u64) -> Self {
+        let mut collector = Self::new();
+        collector.seq = seq;
+        collector
     }
 
     pub fn platform_info(&self) -> PlatformInfo {
@@ -108,6 +101,19 @@ impl SysCollector {
 impl Default for SysCollector {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The only interface `doctor-core` needs from an operating system adapter. It
+/// is deliberately small: adding a second platform must not require a new
+/// sampling architecture.
+impl doctor_core::Collector for SysCollector {
+    fn platform_info(&self) -> PlatformInfo {
+        SysCollector::platform_info(self)
+    }
+
+    fn collect(&mut self) -> MetricSample {
+        SysCollector::collect(self)
     }
 }
 

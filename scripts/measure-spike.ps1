@@ -40,6 +40,18 @@ function Get-ProcessCpuSeconds {
         return ([double]$process.UserModeTime + [double]$process.KernelModeTime) / 10000000.0
     }
 
+function Get-StoreBytes {
+    if (-not $env:LOCALAPPDATA) { return [uint64]0 }
+    $dbPath = Join-Path (Join-Path $env:LOCALAPPDATA 'SystemDoctor') 'metrics.db'
+    $total = [uint64]0
+    foreach ($candidate in @($dbPath, "$dbPath-wal", "$dbPath-shm")) {
+        if (Test-Path -LiteralPath $candidate) {
+            $total += [uint64](Get-Item -LiteralPath $candidate).Length
+        }
+    }
+    return $total
+}
+
 function Get-TreeMemoryMb {
     param([int]$HostId)
     $values = @()
@@ -65,6 +77,7 @@ $privateSamples = New-Object System.Collections.Generic.List[double]
 $workingSetSamples = New-Object System.Collections.Generic.List[double]
 $treeSamples = New-Object System.Collections.Generic.List[double]
 $startedAt = (Get-Date).ToString('o')
+$dbStartBytes = Get-StoreBytes
 
 try {
     $launchWatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -127,6 +140,7 @@ try {
     $app.Refresh()
     $cpuEnd = Get-ProcessCpuSeconds -ProcessId $app.Id
     $ioEnd = Get-ProcessIoCumulative -ProcessId $app.Id
+    $dbEndBytes = Get-StoreBytes
 
     # Capture the closed-window process state before reopening to read the UI.
     $webviewsAtMeasurementEnd = @(Get-AppWebViewProcessIds).Count
@@ -245,6 +259,11 @@ try {
             cpuSeconds = [Math]::Round($treeCpuSeconds, 3)
             webviewProcessesDuringMeasurement = if ($background) { 0 } else { @(Get-AppWebViewProcessIds).Count }
             webviewWriteBytes = [uint64]$webviewWriteBytes
+        }
+        database = [ordered]@{
+            bytesStart = [uint64]$dbStartBytes
+            bytesEnd = [uint64]$dbEndBytes
+            growthBytes = [uint64]($dbEndBytes - $dbStartBytes)
         }
         ui = [ordered]@{
             samplesBefore = $samplesBefore

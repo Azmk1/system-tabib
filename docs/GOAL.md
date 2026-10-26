@@ -37,13 +37,20 @@ without trusting us.
 model, budgets, roadmap, and this document.
 
 **Phase 1 spike (complete, verified):** tray lifecycle, destroy-on-close,
-sampling continuation, reopen, explicit Quit and resource measurement. All
-measured budgets pass (`PROGRESS.md` §3.2). The rest of Phase 1 — adaptive
-sampling, SQLite history, process metrics, gap-aware rules, notifications, CI —
-remains unauthorised.
+sampling continuation, reopen, explicit Quit and resource measurement
+(`PROGRESS.md` §3.2).
 
-**Explicitly excluded from both:** security auditing, any write action, elevation,
-autostart, GPU/thermal sensors, macOS/Linux support, installers.
+**Phase 1 store/platform increment (complete):** SQLite 24 h history, retention,
+hard caps, corruption recovery, restart recovery, store snapshot for the UI,
+`doctor-platform` extraction, 20-cycle soak and persistence measurements
+(`PROGRESS.md` §3.3). Background/foreground CPU and memory pass; **DB size misses
+the 25 MB/day target at 52–64 MB/day** and is recorded as a miss.
+
+Remaining Phase 1 — adaptive/gap-aware rules, process metrics, notifications, CI
+— is not authorised. D2/D5/D6 were approved after the spike review.
+
+**Explicitly excluded:** security auditing, any write action, elevation, autostart,
+GPU/thermal sensors, macOS/Linux support, installers.
 
 ## Phase 0 acceptance criteria
 
@@ -67,26 +74,27 @@ Evidence: [`PROGRESS.md`](PROGRESS.md). Documents: [`ARCHITECTURE.md`](../ARCHIT
 
 ## Phase 1 acceptance criteria
 
-Criterion 0 is the authorised feasibility spike; the rest are not started.
+Criterion 0 is the authorised feasibility spike; the store/platform increment
+adds 8–10 and part of 11. The rest is still gated by review.
 
 | # | Criterion | How it is checked | Status |
 |---|---|---|---|
 | 0 | Lifecycle spike: tray, destroy-on-close, sampling continues, reopen, quit; budgets measured | harness + process inspection | **Verified** |
-| 1 | App launches unelevated, no UAC prompt, tray icon present | manual + process token check | Pending |
-| 2 | Close destroys the window; zero `msedgewebview2.exe` children after 10 s | process-tree inspection | Pending |
-| 3 | Sampling continues with the window closed; tray reopens the dashboard | CDP + sample counter + UI | Pending |
-| 4 | Quit stops sampler and store in < 2 s; no orphan process | timed quit, process check | Pending |
-| 5 | Background CPU ≤ 1 % of one core (10-min mean) at 1 s | `measure-bg.ps1` | Pending |
-| 6 | Background private memory ≤ 100 MB (p95, 10 min) | same harness | Pending |
-| 7 | Real CPU, RAM, disk and process readings match Task Manager within stated tolerance | side-by-side capture | Pending |
-| 8 | 24 h history survives restart; chart reads from the store | restart test | Pending |
-| 9 | Rows older than 24 h evicted within 5 min; hard cap enforced | retention test + DB query | Pending |
-| 10 | DB ≤ 25 MB/day and disk writes ≤ 250 MB/day at 1 s | file/IO measurement | Pending |
-| 11 | A single spike, a brief burst and a sleep/resume gap produce no finding | unit tests (fixtures) | Pending |
-| 12 | Every finding shows evidence, window, source, confidence basis and limitations | UI review + snapshot test | Pending |
+| 1 | App launches unelevated, no UAC prompt, tray icon present | manual + process token check | **Verified** |
+| 2 | Close destroys the window; zero `msedgewebview2.exe` children after 10 s | process-tree inspection | **Verified** |
+| 3 | Sampling continues with the window closed; tray reopens the dashboard | CDP + sample counter + UI | **Verified** |
+| 4 | Quit stops sampler and store in < 2 s; no orphan process | timed quit, process check | **Verified** |
+| 5 | Background CPU ≤ 1 % of one core (10-min mean) at 1 s | `measure-spike.ps1` | **Verified** |
+| 6 | Background private memory ≤ 100 MB (p95, 10 min) | same harness | **Verified** |
+| 7 | Real CPU, RAM, disk and process readings match Task Manager within stated tolerance | side-by-side capture | **Partial** — process metrics absent |
+| 8 | 24 h history survives restart; chart reads from the store | restart test | **Verified** |
+| 9 | Rows older than 24 h evicted within 5 min; hard cap enforced | retention test + DB query | **Verified** — accelerated tests |
+| 10 | DB ≤ 25 MB/day and disk writes ≤ 250 MB/day at 1 s | file/IO measurement | **Failed size (52–64 MB/day); writes pass (~157 MB/day)** |
+| 11 | A single spike, a brief burst and a sleep/resume gap produce no finding | unit tests (fixtures) | **Partial** — gap is stored, rules not gap-aware |
+| 12 | Every finding shows evidence, window, source, confidence basis and limitations | UI review + snapshot test | **Partial** — limitations absent |
 | 13 | Only critical, high-confidence findings notify; one per rule per 30 min | notification test with injected clock | Pending |
-| 14 | Formatting, clippy, tests, typecheck and build clean on Windows CI | CI run | Pending |
-| 15 | No runtime network connection | capture while idle | Pending |
+| 14 | Formatting, clippy, tests, typecheck and build clean on Windows CI | CI run | **Partial** — local checks clean; no CI |
+| 15 | No runtime network connection | capture while idle | **Partial** — no network code; not captured |
 
 ## Definition of done for a phase
 
@@ -97,8 +105,9 @@ not evidence.
 
 ## Next approved action
 
-**Review the completed spike and authorise the remainder of Phase 1.** Do not
-proceed to SQLite, process monitoring expansion, security auditing or remediation
-until that review. D2, D5 and D6 remain open decisions; the spike used recommended
-defaults without treating them as approved. Phase 3 (first write action) requires
-a separate approval before any mutation code is merged.
+**Review the store/platform increment and decide the storage target.** The next
+slice can add process metrics, gap-aware rules and notifications; it must not
+start security auditing or remediation. The 25 MB/day target is missed by raw
+full-detail rows, so choose compact detail, rollups, or a reviewed larger cap
+before claiming the storage gate. Phase 3 (first write action) requires a separate
+approval before any mutation code is merged.
