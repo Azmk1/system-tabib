@@ -8,6 +8,7 @@
 //! this Phase 1 store because there are no interventions yet; when one lands it
 //! gets a separate append-only table and its own policy.
 
+mod codec;
 mod config;
 mod db;
 mod metrics;

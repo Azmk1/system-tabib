@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 /// "warming up" rather than "healthy": absence of evidence is not evidence of
 /// health. Shared with the rule engine so both sides agree on the boundary.
 pub const MIN_SAMPLES_FOR_VERDICT: usize = 6;
+/// A run of samples also needs real elapsed time before a clean report means
+/// "healthy" rather than "still calibrating". This matches the shortest
+/// sustained-rule window; six 1 s samples are not a 15 s baseline.
+pub const MIN_EVIDENCE_SPAN_MS: u64 = 15_000;
 
 /// Ordered least-to-most severe so findings can be sorted by `Ord`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -106,6 +110,9 @@ pub struct Finding {
     /// What was observed and why it matters, in one or two sentences.
     pub summary: String,
     pub evidence: Vec<Evidence>,
+    /// What this finding does **not** prove. Kept next to the evidence so the
+    /// UI cannot show a verdict without its scope.
+    pub limitations: Vec<String>,
     /// Read-only advice. Phase 1 performs no remediation whatsoever.
     pub recommendation: String,
     /// True when the condition is a direct measurement rather than a trend.
@@ -128,7 +135,10 @@ pub enum HealthStatus {
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticReport {
     pub generated_at_ms: u64,
+    /// Samples in the newest contiguous run, not every row still in memory.
     pub samples_analyzed: usize,
+    /// Elapsed time covered by that contiguous run. A gap resets it.
+    pub evidence_span_ms: u64,
     pub rules_evaluated: usize,
     pub health_score: u8,
     pub status: HealthStatus,
@@ -141,6 +151,7 @@ impl DiagnosticReport {
         Self {
             generated_at_ms: 0,
             samples_analyzed: 0,
+            evidence_span_ms: 0,
             rules_evaluated: 0,
             health_score: 100,
             status: HealthStatus::WarmingUp,
@@ -152,6 +163,7 @@ impl DiagnosticReport {
     pub fn from_findings(
         generated_at_ms: u64,
         samples_analyzed: usize,
+        evidence_span_ms: u64,
         rules_evaluated: usize,
         findings: Vec<Finding>,
     ) -> Self {
@@ -162,13 +174,18 @@ impl DiagnosticReport {
         let status = match worst {
             Some(Severity::Critical) => HealthStatus::Degraded,
             Some(Severity::Warning) | Some(Severity::Info) => HealthStatus::Attention,
-            None if samples_analyzed < MIN_SAMPLES_FOR_VERDICT => HealthStatus::WarmingUp,
+            None if samples_analyzed < MIN_SAMPLES_FOR_VERDICT
+                || evidence_span_ms < MIN_EVIDENCE_SPAN_MS =>
+            {
+                HealthStatus::WarmingUp
+            }
             None => HealthStatus::Healthy,
         };
 
         Self {
             generated_at_ms,
             samples_analyzed,
+            evidence_span_ms,
             rules_evaluated,
             health_score,
             status,
@@ -189,6 +206,7 @@ mod tests {
             title: "t".into(),
             summary: "s".into(),
             evidence: Vec::new(),
+            limitations: Vec::new(),
             recommendation: "r".into(),
             direct_measurement: false,
         }
@@ -196,18 +214,45 @@ mod tests {
 
     #[test]
     fn clean_history_is_healthy_but_short_history_is_warming_up() {
-        let short = DiagnosticReport::from_findings(0, MIN_SAMPLES_FOR_VERDICT - 1, 3, vec![]);
+        let short = DiagnosticReport::from_findings(
+            0,
+            MIN_SAMPLES_FOR_VERDICT - 1,
+            MIN_EVIDENCE_SPAN_MS,
+            3,
+            vec![],
+        );
         assert_eq!(short.status, HealthStatus::WarmingUp);
         assert_eq!(short.health_score, 100);
 
-        let settled = DiagnosticReport::from_findings(0, MIN_SAMPLES_FOR_VERDICT, 3, vec![]);
+        let too_short = DiagnosticReport::from_findings(0, 10, 9_000, 3, vec![]);
+        assert_eq!(too_short.status, HealthStatus::WarmingUp);
+
+        let settled = DiagnosticReport::from_findings(
+            0,
+            MIN_SAMPLES_FOR_VERDICT,
+            MIN_EVIDENCE_SPAN_MS,
+            3,
+            vec![],
+        );
         assert_eq!(settled.status, HealthStatus::Healthy);
     }
 
     #[test]
     fn score_is_bounded_and_ordered() {
-        let warn = DiagnosticReport::from_findings(0, 10, 3, vec![finding(Severity::Warning)]);
-        let crit = DiagnosticReport::from_findings(0, 10, 3, vec![finding(Severity::Critical)]);
+        let warn = DiagnosticReport::from_findings(
+            0,
+            10,
+            MIN_EVIDENCE_SPAN_MS,
+            3,
+            vec![finding(Severity::Warning)],
+        );
+        let crit = DiagnosticReport::from_findings(
+            0,
+            10,
+            MIN_EVIDENCE_SPAN_MS,
+            3,
+            vec![finding(Severity::Critical)],
+        );
         assert_eq!(warn.health_score, 90);
         assert_eq!(crit.health_score, 75);
         assert_eq!(warn.status, HealthStatus::Attention);
@@ -217,6 +262,7 @@ mod tests {
         let many = DiagnosticReport::from_findings(
             0,
             10,
+            MIN_EVIDENCE_SPAN_MS,
             3,
             (0..10).map(|_| finding(Severity::Critical)).collect(),
         );
@@ -225,7 +271,13 @@ mod tests {
 
     #[test]
     fn info_findings_do_not_lower_the_score() {
-        let report = DiagnosticReport::from_findings(0, 10, 3, vec![finding(Severity::Info)]);
+        let report = DiagnosticReport::from_findings(
+            0,
+            10,
+            MIN_EVIDENCE_SPAN_MS,
+            3,
+            vec![finding(Severity::Info)],
+        );
         assert_eq!(report.health_score, 100);
         assert_eq!(report.status, HealthStatus::Attention);
     }

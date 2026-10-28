@@ -55,6 +55,13 @@ pub const HIGH_CONFIDENCE_SAMPLES: usize = 10;
 /// how much checking happened.
 pub const RULES_EVALUATED: usize = 3;
 
+/// A sample is disconnected when the wall-clock delta exceeds this multiple of
+/// the requested interval. Three intervals tolerate normal scheduler jitter
+/// without joining evidence across a real stall.
+const GAP_FACTOR: u64 = 3;
+/// Used when an old sample or a direct fixture has no cadence attached.
+const FALLBACK_INTERVAL_MS: u64 = 1_000;
+
 // --- Window helpers ---------------------------------------------------------
 
 /// Summary of one metric across a time window.
@@ -90,8 +97,44 @@ impl WindowStats {
     }
 }
 
+/// The newest run of samples with no discontinuity. A sleep/resume, a sampler
+/// stall, a restart, or a backwards wall clock starts a new run; no rule may
+/// join the two sides into one sustained window.
+pub fn contiguous_tail(samples: &[MetricSample]) -> &[MetricSample] {
+    if samples.len() < 2 {
+        return samples;
+    }
+    let mut start = 0;
+    for index in (1..samples.len()).rev() {
+        if !is_continuous(&samples[index - 1], &samples[index]) {
+            start = index;
+            break;
+        }
+    }
+    &samples[start..]
+}
+
+fn is_continuous(previous: &MetricSample, current: &MetricSample) -> bool {
+    // An explicit gap is authoritative: the sampler saw a missing interval even
+    // if a clock correction later made the timestamps look adjacent.
+    if current.gap_before_ms > 0 {
+        return false;
+    }
+    if current.captured_at_ms <= previous.captured_at_ms {
+        return false;
+    }
+    let interval = previous.interval_ms.max(current.interval_ms);
+    let interval = if interval == 0 {
+        FALLBACK_INTERVAL_MS
+    } else {
+        interval
+    };
+    let delta = current.captured_at_ms - previous.captured_at_ms;
+    delta <= interval.saturating_mul(GAP_FACTOR)
+}
+
 /// Selects the most recent samples covering at least `window_ms`, and at least
-/// `min_samples` of them.
+/// `min_samples` of them, without crossing a sampling gap.
 ///
 /// The two constraints together handle slow sampling honestly: at a 5s interval a
 /// 15s window only contains 3 samples, so the window is widened until there are
@@ -102,6 +145,7 @@ pub fn window_samples(
     window_ms: u64,
     min_samples: usize,
 ) -> &[MetricSample] {
+    let samples = contiguous_tail(samples);
     // A single sample is not a window; returning it unchanged also keeps the
     // very first tick of a session from violating `clamp`'s min <= max rule.
     if samples.len() < 2 {
@@ -167,6 +211,17 @@ where
 pub fn evaluate(samples: &[MetricSample]) -> DiagnosticReport {
     let mut findings = Vec::new();
     let generated_at_ms = samples.last().map_or(0, |s| s.captured_at_ms);
+    // Only the newest contiguous run is evidence for a trend. Reporting the
+    // total row count would let three samples after a sleep look like a settled
+    // baseline and turn "insufficient evidence" into "healthy".
+    let evidence = contiguous_tail(samples);
+    let evidence_samples = evidence.len();
+    let evidence_span_ms = evidence
+        .last()
+        .zip(evidence.first())
+        .map_or(0, |(last, first)| {
+            last.captured_at_ms.saturating_sub(first.captured_at_ms)
+        });
 
     if let Some(latest) = samples.last() {
         evaluate_cpu(samples, &mut findings);
@@ -175,7 +230,13 @@ pub fn evaluate(samples: &[MetricSample]) -> DiagnosticReport {
     }
 
     sort_findings(&mut findings);
-    DiagnosticReport::from_findings(generated_at_ms, samples.len(), RULES_EVALUATED, findings)
+    DiagnosticReport::from_findings(
+        generated_at_ms,
+        evidence_samples,
+        evidence_span_ms,
+        RULES_EVALUATED,
+        findings,
+    )
 }
 
 /// `cpu.sustained_high` — the CPU has been broadly busy for a sustained window.
@@ -225,6 +286,11 @@ fn evaluate_cpu(samples: &[MetricSample], findings: &mut Vec<Finding>) {
                 "{} of {} samples above threshold",
                 stats.above_count, stats.sample_count
             )),
+        ],
+        limitations: vec![
+            "Busy CPU is not proof that CPU is the bottleneck; the machine may be doing wanted work.".into(),
+            "Utilisation alone does not identify which process or thread is responsible.".into(),
+            "The evidence window stops at any sampling gap; a finding cannot span disconnected samples.".into(),
         ],
         recommendation: "Identify which applications are consuming CPU and close the ones you are not using. A single busy core is normal work; this finding means the whole CPU stayed busy. System Doctor reports only — it will never stop a process without explicit approval.".into(),
         direct_measurement: false,
@@ -296,6 +362,11 @@ fn evaluate_memory(samples: &[MetricSample], latest: &MetricSample, findings: &m
             gib(mem.available_bytes)
         ),
         evidence,
+        limitations: vec![
+            "High memory use is not inherently a fault; this finding is about sustained pressure and low available memory.".into(),
+            "These counters do not attribute memory to a process or prove a memory leak.".into(),
+            "Swap totals are point-in-time capacities, not a paging-rate measurement.".into(),
+        ],
         recommendation: "Close background applications you are not using, and check whether one application's memory grows over time. If this repeats under a normal workload, more RAM (or fewer always-on applications) is the durable fix. System Doctor will not terminate processes automatically.".into(),
         direct_measurement: false,
     });
@@ -345,6 +416,11 @@ fn evaluate_disks(latest: &MetricSample, findings: &mut Vec<Finding>) {
                     "<",
                 )
                 .with_note(format!("{} · {}", disk.file_system, disk.kind)),
+            ],
+            limitations: vec![
+                "Free space is a point-in-time capacity reading; this rule does not measure growth rate or file-system health.".into(),
+                "A low-space volume is not proof of data loss or corruption.".into(),
+                "Removable volumes are excluded by design, and capacity is refreshed on a slower cadence than CPU and memory.".into(),
             ],
             recommendation: "Move or delete large files, empty the Recycle Bin / Trash, and check Downloads and temporary folders. System Doctor reports only; it does not delete files or run cleanup.".into(),
             direct_measurement: true,
@@ -663,6 +739,144 @@ mod tests {
                 .iter()
                 .all(|f| f.rule_id != "cpu.sustained_high")
         );
+    }
+
+    #[test]
+    fn a_sampling_gap_splits_the_window_and_marks_evidence_short() {
+        let mut samples = Scenarios::new()
+            .interval_ms(1_000)
+            .count(26)
+            .cpu(|_| 95.0)
+            .build();
+        // Ten samples after a five-minute disappearance. They are hot, but only
+        // span 9 s, so a sustained finding would be fabricated continuity.
+        for sample in &mut samples[16..] {
+            sample.captured_at_ms += 300_000;
+        }
+        samples[16].gap_before_ms = 300_000;
+
+        let report = evaluate(&samples);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.rule_id != "cpu.sustained_high"),
+            "a gap must prevent a sustained verdict across it"
+        );
+        assert_eq!(report.samples_analyzed, 10);
+        assert_eq!(report.evidence_span_ms, 9_000);
+        assert_eq!(report.status, crate::diagnosis::HealthStatus::WarmingUp);
+    }
+
+    #[test]
+    fn explicit_gap_metadata_splits_adjacent_timestamps() {
+        let mut samples = Scenarios::new()
+            .interval_ms(1_000)
+            .count(30)
+            .cpu(|_| 95.0)
+            .build();
+        // Simulate a sampler stall whose wall-clock correction made the timestamps
+        // look adjacent again. The recorded gap remains authoritative.
+        samples[20].gap_before_ms = 1;
+
+        let report = evaluate(&samples);
+        assert_eq!(report.samples_analyzed, 10);
+        assert_eq!(report.status, crate::diagnosis::HealthStatus::WarmingUp);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.rule_id != "cpu.sustained_high")
+        );
+    }
+
+    #[test]
+    fn backwards_clock_is_a_discontinuity_not_negative_evidence() {
+        let mut samples = Scenarios::new()
+            .interval_ms(1_000)
+            .count(30)
+            .cpu(|_| 95.0)
+            .build();
+        for sample in &mut samples[20..] {
+            sample.captured_at_ms -= 60_000;
+        }
+
+        let report = evaluate(&samples);
+        assert_eq!(report.samples_analyzed, 10);
+        assert_eq!(report.status, crate::diagnosis::HealthStatus::WarmingUp);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.rule_id != "cpu.sustained_high")
+        );
+    }
+
+    #[test]
+    fn interval_change_is_continuous_but_a_real_stall_is_not() {
+        let mut changed = Scenarios::new()
+            .interval_ms(1_000)
+            .count(20)
+            .cpu(|_| 92.0)
+            .build();
+        for sample in &mut changed[10..] {
+            sample.interval_ms = 5_000;
+        }
+        assert_eq!(contiguous_tail(&changed).len(), 20);
+        assert!(
+            evaluate(&changed)
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "cpu.sustained_high")
+        );
+
+        let mut stalled = changed.clone();
+        for sample in &mut stalled[10..] {
+            sample.captured_at_ms += 20_000;
+        }
+        stalled[10].gap_before_ms = 20_000;
+        assert_eq!(contiguous_tail(&stalled).len(), 10);
+    }
+
+    #[test]
+    fn direct_disk_finding_does_not_depend_on_a_long_trend() {
+        let mut samples = Scenarios::new()
+            .interval_ms(1_000)
+            .count(20)
+            .disk(100 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+            .build();
+        samples[18].gap_before_ms = 300_000;
+        let report = evaluate(&samples);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "disk.low_space")
+        );
+        assert_eq!(report.samples_analyzed, 2);
+        assert_eq!(report.status, crate::diagnosis::HealthStatus::Attention);
+    }
+
+    #[test]
+    fn every_finding_states_what_it_does_not_prove() {
+        let samples = Scenarios::new()
+            .interval_ms(1_000)
+            .count(30)
+            .cpu(|_| 97.0)
+            .memory_pct(|_| 96.0)
+            .available_bytes(|_| 300 * 1024 * 1024)
+            .disk(100 * 1024 * 1024 * 1024, 1024 * 1024 * 1024)
+            .build();
+        let report = evaluate(&samples);
+        assert!(!report.findings.is_empty());
+        for finding in &report.findings {
+            assert!(
+                !finding.limitations.is_empty(),
+                "{} has no limitations",
+                finding.rule_id
+            );
+            assert!(finding.limitations.iter().all(|line| !line.is_empty()));
+        }
     }
 
     #[test]

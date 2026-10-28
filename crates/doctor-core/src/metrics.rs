@@ -76,11 +76,22 @@ impl DiskMetrics {
 /// One observation of the machine at a point in time. `seq` is monotonic per
 /// monitor session so the UI can drop stale frames, and `captured_at_ms` is the
 /// wall clock at capture time, which every window computation is based on.
+///
+/// `interval_ms` is the cadence requested when the sample was taken and
+/// `gap_before_ms` is non-zero only when the preceding sample is too far away in
+/// wall-clock time to be treated as contiguous evidence (sleep/resume, a sampler
+/// stall, or a suspended process). The platform collector fills zeros; the
+/// sampler owns the cadence. `serde(default)` keeps old stored rows and fixtures
+/// readable while schema migration upgrades them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricSample {
     pub seq: u64,
     pub captured_at_ms: u64,
+    #[serde(default)]
+    pub interval_ms: u64,
+    #[serde(default)]
+    pub gap_before_ms: u64,
     pub cpu: CpuMetrics,
     pub memory: MemoryMetrics,
     pub disks: Vec<DiskMetrics>,
@@ -150,6 +161,8 @@ mod tests {
         let sample = MetricSample {
             seq: 1,
             captured_at_ms: 0,
+            interval_ms: 1_000,
+            gap_before_ms: 0,
             cpu: CpuMetrics {
                 total_usage_pct: 1.0,
                 per_core_usage_pct: vec![1.0],

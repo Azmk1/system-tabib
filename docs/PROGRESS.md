@@ -1,15 +1,18 @@
 # Progress
 
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 1 **store + platform increment complete**. The
-tray-resident lifecycle, SQLite 24 h history, restart recovery, retention, hard
-caps, queueing and shutdown flush are implemented and tested. Process metrics,
+**Current milestone:** Phase 1 **storage optimization and gap-aware correctness
+increment complete**. The tray-resident lifecycle, typed SQLite 24 h history,
+restart recovery, retention, hard caps, bounded queueing, gap-split diagnostic
+windows and per-finding limitations are implemented and tested. Process metrics,
 notifications and the rest of Phase 1 remain out of scope.
 
-**Measured result:** background and foreground CPU/memory pass; the **25 MB/day
-database-size target fails** at 52–64 MB projected for 24 h of full-detail
-samples. Disk writes remain under 250 MB/day. The 64 MiB page cap and 120 000-row
-cap are enforced; this is recorded as a budget miss, not tuned away.
+**Measured result:** the compact schema keeps 24 h of 1 Hz raw samples at
+**20,156,416 B (19.22 MiB)** in the six-volume/12-core fill, below the 25 MiB
+target; runtime main+WAL peaked at 23,789,216 B (22.69 MiB) before the final
+checkpoint. Background CPU/memory and all six foreground runs pass. The previous
+742 B/row / 52–64 MB/day result is preserved as history in §3.3 and was not
+tuned away.
 
 Environment: Windows 11 Home 26300, Intel Core i5-10500H (6C/12T), 15.8 GiB RAM,
 WebView2 156.0.4314.42, Rust 1.98.1, Node 24.21.0, Tauri 2.12.5, single-instance
@@ -17,8 +20,8 @@ plugin 2.5.4, Balanced power plan. The app and the measuring shell ran
 **unelevated** (`IsInRole(Administrator) = false`, no UAC prompt).
 
 Repository: `C:\Users\azmrk\Documents\GitHub\something`. Phase 0 is
-`c597a22`; the reviewed lifecycle spike is `aafd10e`; this increment is
-`bb50404` (with a documentation-only addendum for the final background run).
+`c597a22`; the reviewed lifecycle spike is `aafd10e`; persistence/platform was
+`bb50404` + `ded46dc`; this increment is committed after the measurements below.
 
 ---
 
@@ -67,30 +70,32 @@ Key sources: [Tauri tray](https://v2.tauri.app/learn/system-tray/) ·
 
 ## 2. Phase 1 — status
 
-Criterion 0 is the authorised spike; 1–6 are verified. The store/platform
-increment adds 8–10 and part of 11; process expansion, notifications and the
-remaining rule work are still outside this increment.
+Criterion 0 is the authorised spike; 1–11 are verified except the process part of
+7. The store/platform increment added 8–10; this increment adds the storage gate,
+gap splitting and limitations. Process expansion, notifications and network
+capture are still outside this increment.
 
 | # | Criterion | Status |
 |---|---|---|
 | 0 | Lifecycle/budget spike recorded | **Verified** — §3.2 |
 | 1 | Unelevated launch, no UAC, tray present | **Verified** — no UAC; `tray_icon_app` window present before and after close |
-| 2 | Close destroys window; zero WebView2 children | **Verified** — 343–433 ms across 20 cycles, 0 `msedgewebview2.exe` |
+| 2 | Close destroys window; zero WebView2 children | **Verified** — 402–771 ms across 20 cycles (avg 444), 0 `msedgewebview2.exe` |
 | 3 | Sampling continues with the window closed | **Verified** — 4 → 19 samples while closed; `windowOpen=false` |
-| 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 531 ms, exit code 0, 0 WebView2 processes |
-| 5 | Background CPU ≤ 1 % of one core | **Verified with store** — 0.103 % one core, 0.0086 % of total system on the final binary |
-| 6 | Background private memory ≤ 100 MB | **Verified with store** — 11.24 MB p95 on the final binary |
+| 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 533 ms, exit code 0, 0 WebView2 processes |
+| 5 | Background CPU ≤ 1 % of one core | **Verified** — 0.036 % one core, 0.003 % of total system over 605.9 s |
+| 6 | Background private memory ≤ 100 MB | **Verified** — 12.40 MB p95 |
 | 7 | Real CPU/RAM/disk/process readings match | **Partial** — CPU/RAM/disk verified; process metrics absent |
-| 8 | 24 h history survives restart; chart reads from the store | **Verified** — store integration tests; chart snapshot restored on open (§3.3) |
+| 8 | 24 h history survives restart; chart reads from the store | **Verified** — 712 rows / 98 chart points restored; integration tests |
 | 9 | Retention and hard caps | **Verified** — time boundary, 120 k row cap and 64 MiB page cap tested |
-| 10 | DB ≤ 25 MB/day, writes ≤ 250 MB/day | **Failed size; passed writes** — 157 MB/day writes, but 52–64 MB projected DB for 24 h |
-| 11 | Spike, burst and sleep/resume gap never fire | **Partial** — spike and burst tested; storage marks gaps, rules do not split them yet |
-| 12 | Evidence, window, confidence, limitations | **Partial** — first three exist; `limitations` absent |
+| 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; ~112 MB/day logical writes, not physical disk writes |
+| 11 | Spike, burst and sleep/resume gap never fire | **Verified in deterministic tests** — gap, restart-style jump and backwards clock reset the window; physical sleep/resume remains manual |
+| 12 | Evidence, window, confidence, limitations | **Partial** — limitations added; collector/API source label still absent |
 | 13 | Critical-only notifications, deduped | **No** — D5 approved, not implemented |
 | 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — clean locally; no CI |
 | 15 | No runtime network connection | **Partial** — no network code; not captured on the wire |
 
-Count: **9 verified, 5 partial, 1 failed, 1 not started** (16 criteria).
+Count: **11 verified, 4 partial, 1 not started** (16 criteria). Criterion 7's
+process half and criterion 12's source label are why it is not a clean pass.
 
 ---
 
@@ -246,7 +251,12 @@ directory growth), not this one.
 
 ---
 
-## 3.3 Phase 1 persistence and platform increment
+## 3.3 Phase 1 persistence and platform increment (historical)
+
+> **Superseded by §3.4 for storage size and gap behaviour.** The numbers below are
+the accepted baseline that motivated this increment: 742 B/row, 52–64 MB/day,
+and rules that did not split on gaps. They remain published history, not the
+current result.
 
 Authorised after the spike review: D2/D5/D6 approved; D2 extended the existing
 design. Scope was the SQLite 24 h store, the `doctor-platform` extraction, the
@@ -370,6 +380,159 @@ old 3.054 % outlier was not reproduced against the store build (six runs,
 
 ---
 
+## 3.4 Phase 1 storage optimization and gap-aware correctness
+
+Authorised scope: profile the existing store, reduce 24 h 1 Hz storage to the
+approved 25 MiB target without lowering fidelity, make rule windows gap-aware,
+and re-run the lifecycle and resource regressions. No process expansion,
+security checks, notifications, remediation, elevation or autostart was added.
+
+### Original bottleneck (evidence)
+
+A copy of the real 624-row v1 database was profiled read-only before any change.
+The whole `MetricSample` was stored as JSON in `detail_json`, duplicating values
+already in columns and repeating static strings on every row.
+
+| Component | Measured |
+|---|---|
+| Main file / rows | 462,848 B / 624 = **742 B/row** |
+| `detail_json` | 606.4 B average (613 B max) |
+| JSON CPU subtree | 230.2 B (brand 43 B, per-core array 117.6 B) |
+| JSON memory / disks | 143.7 B / 167.0 B |
+| JSON sequence + timestamp | 16.0 B |
+| Table pages | 430,080 B (689 B/row incl. page overhead) |
+| Time index | 16,384 B (26.3 B/row) |
+
+The cost was repeated field names, repeated CPU brand, repeated volume labels,
+and JSON floating-point text—not measurement precision. SQLite row/page overhead
+accounted for the remaining ~136 B/row.
+
+### Selected optimization: schema v2 typed rows
+
+No compression and no rollups. The full-resolution 1 Hz history is retained.
+
+- Typed columns for CPU/memory percentages, exact byte counters, interval and gap.
+- Per-core percentages in a **fixed-point `u16` blob** at 0.01 % resolution; this
+  is finer than the source counters' practical resolution and does not affect the
+  current total-CPU rules. Six-core arrays cost 12 B; twelve cores cost 24 B.
+- One compact disk blob with exact varint total/free/used bytes per volume;
+  six volumes cost 117 B/row. No capacity or usage field is dropped.
+- `volume` is a small dimension table keyed by **immutable metadata revisions**
+  (mount, label, filesystem, kind, removable). A later label change creates a new
+  revision and does not rewrite what older samples meant.
+- CPU brand is written once in `setting`, not per row.
+- Schema 2 migration copies every v1 row through the core type, then `VACUUM`s to
+  remove the old freelist; the original file remains recoverable until commit.
+- Row cap (120 000), 24 h retention, 64 MiB page cap, queue and corruption policy
+  are unchanged.
+
+### 24 h fill at 1 Hz (12 logical cores, six volumes)
+
+Three independent fills of `86,400` rows produced byte-identical files:
+
+| Metric | Result |
+|---|---|
+| Main database after checkpoint | **20,156,416 B (19.22 MiB)** |
+| Main + WAL at the 24 h mark (no final checkpoint) | 19,636,224 + **4,152,992** = **23,789,216 B (22.69 MiB)** |
+| Table pages | 18,677,760 B = 216.18 B/row |
+| Time index | 1,454,080 B = 16.83 B/row |
+| Fixed schema/volume/setting pages | 20,480 B |
+| Encoded payload | **141 B/row** (24 B per-core + 117 B disks) |
+| Total | **233.29 B/row** |
+| Projected 24 h | **20,156,416 B = 19.22 MiB** |
+
+Against the **25 MiB (26,214,400 B)** target, the checkpointed main file has
+6,057,984 B (5.78 MiB) of headroom; main+WAL has 2,425,184 B (2.31 MiB). This is
+an **~68.6 % reduction** from the measured 64.1 MB/day v1 projection and passes
+without changing the target. A real 1,534-row two-volume database measured
+253,952 B = **165.5 B/row**, projecting ~14.3 MB/day; the six-volume fill is the
+conservative case.
+
+**WAL/checkpoint effect:** the WAL grew to 4,152,992 B at the 24 h mark before the
+final checkpoint, then merged; auto-checkpoint bound was not measured over a
+wall-clock day. The sizes above are file lengths, not drive-level writes. Process
+`WriteTransferCount` is logical I/O including IPC; no physical SSD-write counter
+is available from the harness, so no physical-write figure is claimed.
+
+### Migration, restart and lifecycle regression
+
+- A copy of the real 624-row v1 database migrated to 122,880 B in **0.389 s** in
+  the standalone harness; all 624 rows reconstructed from typed columns, and the
+  app's real database migrated on launch.
+- Restart with the migrated database restored **712 rows** and a **98-point**
+  chart; integration tests cover migration, reopen, sequence continuity and exact
+  sample reconstruction.
+- Fresh-database startup on the final binary: **692–794 ms** (background and
+  20-cycle runs). The earlier v1→v2-on-first-launch path was 1,612 ms; the fresh
+  path was split out so new installs do not pay for a zero-row copy or `VACUUM`.
+- 20-cycle lifecycle on the final binary: **20/20**; close 402–771 ms (avg 444),
+  reopen 615–654 ms (avg 634), sampling 4→19 while closed, Quit 533 ms, exit 0,
+  zero WebView2 survivors.
+
+### Gap-aware diagnostic behaviour
+
+- Every sample now carries `interval_ms` and `gap_before_ms`; the sampler marks a
+  gap when wall-clock delta exceeds `3 × interval` and leaves backwards/duplicate
+  clocks for the window builder to reject.
+- `contiguous_tail` resets the evidence run at an explicit gap, a backwards
+  clock, or an excessive timestamp delta. No rule can join the two sides.
+- `DiagnosticReport` now publishes `evidence_span_ms`; a report is `warming_up`
+  until it has both six samples and **15 s** of contiguous evidence. Three hot
+  samples after a sleep are insufficient evidence, not “healthy”.
+- Direct capacity findings still fire after a gap; their limitations state that
+  they are point-in-time measurements.
+- Every `Finding` has explicit `limitations` rendered in the dashboard. CPU says
+  busy time is not proof of a bottleneck; memory says usage is not proof of a
+  leak; disk says free space is not a growth-rate or filesystem-health test.
+
+Tests cover a five-minute gap, explicit gap metadata with adjacent timestamps, a
+backwards clock, interval change versus a real stall, short post-gap evidence,
+and a direct disk finding across a gap. Physical sleep/resume remains a manual
+acceptance item.
+
+### Batch latency and queue (final schema)
+
+| Metric | Result |
+|---|---|
+| 32-row batch, three 24 h fills | p50 **356–361 µs**, p95 **468–598 µs** |
+| Cold first batch | 3.6–5.8 ms (creates volume rows/setting) |
+| Isolated slowest batch | 16.6–27.4 ms at indices 980, 2,218, 425 (host/Defender outlier, not p95) |
+| Lifecycle instrumentation | tick 666 µs avg / 1.361 ms peak; queue 10 pending, peak 15/64, **0 dropped**, 0 clock rejects; flush avg 2.741 ms, peak 3.296 ms |
+| Previous 2.4 h v2 benchmark | p50 242 µs, p95 419 µs |
+
+### Background and foreground regression
+
+**Background, window destroyed, 605.9 s (final binary):** CPU **0.036 % of one
+core** (0.003 % total), private p95 **12.40 MB**, working set p95 35.34 MB, zero
+WebView2, samples 4→626, reopen 647 ms, startup 692 ms. Logical process writes:
+**782,800 B** (~111.6 MB/day), below 250 MB/day. WAL reached 791,072 B during the
+run; after Quit the checkpointed database was 176,128 B with 716 retained rows.
+
+**Foreground, six 121 s runs, 2 s presentation:** 1.662, 1.960, 2.133, 2.138,
+1.640, 1.777 % of one core; median **1.869 %**, all below 3 %. Tree private memory
+197.7–213.7 MB; host private 12.15–12.71 MB. The previous accepted 2 s baseline
+was 1.688–1.716 % (median 1.703), tree p95 188.8–193.2 MB. The foreground median is
+**+0.166 percentage points (+9.7 %)** and tree memory **4.5–20.5 MB higher**
+across the run ranges—a recorded regression, still inside the CPU budget. The
+larger restored chart (134 points vs the earlier short history) and WebView2
+variance are the likely contributors; the budget was not changed.
+
+### Verification executed
+
+- `cargo test --workspace --all-targets`: **69 passed, 0 failed** (39 core unit,
+  2 core integration, 1 platform unit, 2 platform real-counter integration,
+  6 store unit, 19 store integration).
+- `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --
+  --check`, `npm run typecheck`, `npm run build`: clean.
+- Store tests cover v1→v2 migration, reopen, retention, row/page caps, corrupt
+  and unavailable databases, shutdown flush, queue saturation, concurrent reads,
+  clock rejection, gap recording, volume-revision preservation and the 25 MiB
+  daily projection.
+- 20-cycle lifecycle, 605.9 s background, six foreground runs, restart recovery,
+  and the three 24 h fills are recorded in `artifacts/` (git-ignored).
+
+---
+
 ## 4. Bugs and corrections
 
 | Item | Correction |
@@ -380,9 +543,13 @@ old 3.054 % outlier was not reproduced against the store build (six runs,
 | Prior docs said `sysinfo` covers GPU | Corrected after reading the crate source: it does not |
 | `ADR-003` contradicted the new persistence requirement | Superseded by ADR-018 |
 | Dangling ADR-016 sentence ended up under ADR-032 | Restored to ADR-016 |
-| Architecture estimated 10–15 MB/day for full-detail rows | Measured 52–64 MB/day; corrected in `ARCHITECTURE.md` §6/§13 |
+| Architecture estimated 10–15 MB/day for full-detail rows | Measured 52–64 MB/day; corrected in `ARCHITECTURE.md` §6/§13; then reduced to 19.22 MiB/day by schema v2 (§3.4) |
 | Chart query bucketed by `24 h / 180`, collapsing short histories | Bucket by observed span; regression test added (§3.3) |
 | Docs said D2/D5/D6 were unapproved | Approved after the spike review; implementation follows D2/D5/D6 |
+| v1 JSON repeated static brand/labels and duplicated columns | Schema v2 typed rows + volume revisions; measured 742 → 233 B/row (§3.4) |
+| Sustained rules could join samples across a sleep/stall | `contiguous_tail` + `evidence_span_ms`; post-gap short runs are `warming_up` (§3.4) |
+| Findings had no stated limits | `limitations[]` in the contract and dashboard (§3.4) |
+| 25 MB/day was a recorded miss | Passes at 20,156,416 B main / 23,789,216 B main+WAL per 24 h |
 
 ---
 
@@ -390,9 +557,9 @@ old 3.054 % outlier was not reproduced against the store build (six runs,
 
 | Item | Why it blocks | Recommendation |
 |---|---|---|
-| Remaining Phase 1 | Store/platform increment is the only authorised slice | Review this increment; then authorise process metrics + notifications |
-| 25 MB/day storage target | Full-detail rows are 52–64 MB/day; cap is 64 MiB | Decide: keep full detail and a larger cap, compact/roll up older rows, or accept the budget miss |
-| Gap-aware rules | Store records gaps; rules still span them | Implement before seeding history across restarts or claiming sleep safety |
+| Remaining Phase 1 | This storage/gap slice is the only authorised increment | Review this increment; then authorise process metrics + notifications |
+| Process metrics and notifications | Not implemented; criterion 7/13 remain partial | Next bounded slice, with the 2 s foreground baseline |
+| Physical sleep/resume and physical tray interaction | Not safely automatable here | Manual acceptance before claiming those paths |
 | Phase 3 write path | Requires separate approval | Approve the snooze action when reached |
 | Phase 4 sensors | Optional sidecar, MPL obligations, possible elevation | Decide at Phase 4 |
 
@@ -400,23 +567,32 @@ old 3.054 % outlier was not reproduced against the store build (six runs,
 
 ## 6. Known limitations of the current state
 
-- Persistence is implemented, but the rule engine does not restore its window on
-  restart; the chart does. Rules warm up again, and store gaps are not yet split
-  by the diagnostic windows.
-- The 24 h retention and size caps are proven by accelerated tests, not a
-  wall-clock 24 h run. At 500 ms the 64 MiB cap shortens history before 24 h.
-- Process metrics, notifications, security checks, remediation, autostart and
-  macOS/Linux remain absent.
+- The rule engine does not restore its window on restart; only the chart does.
+  Gap-aware windows reset rather than inventing continuity, so a restart is a
+  deliberate `warming_up` period.
+- The 24 h retention and size caps are proven by accelerated tests and a 24 h
+  fill, not a wall-clock 24 h process run; process-level 24 h soak remains future.
+  At 500 ms the 120 000-row cap (not the 64 MiB page cap) shortens history before
+  24 h; the 1 Hz target is met.
+- Per-core values are stored at 0.01 % resolution, not raw `f32` bits. Volume
+  metadata is immutable per revision, but no historical data is discarded.
+- Batch p95 is sub-millisecond, but isolated host/Defender outliers of 16–27 ms
+  occurred during the 24 h fill; they are reported, not averaged away.
+- Foreground median rose from 1.703 % to 1.869 % and tree private memory ranges
+  rose 4.5–20.5 MB; all runs remain under the 3 % CPU budget, but the increase is
+  a regression.
+- Physical disk writes were not measured. Process write counters are logical I/O
+  (including IPC); database file sizes and WAL growth are the storage evidence.
+- Process metrics, notifications, security checks, remediation, autostart, CI,
+  network capture and macOS/Linux remain absent.
 - There is no audit table yet because there are no interventions. When one is
   added it must not share metric retention.
 - The tray icon and menu are created by Tauri, but only the tray host window was
   asserted programmatically. Native menu interaction needs a manual pass.
 - Sleep/resume, Windows shutdown/logoff and a physical tray Quit are manual
-  acceptance items.
-- The 10-minute background run is one sample on one machine; variance is
-  unmeasured. Foreground has six runs against the store build.
-- The foreground tree memory (~190 MB) is WebView2's cost and is reported, not
-  budgeted.
+  acceptance items. The WAL was observed at 4.15 MB during the 24 h fill; its
+  steady-state bound depends on SQLite's auto-checkpoint and was not measured over
+  a wall-clock day.
 - The env-gated status-file instrumentation remains in the shell for the
   measurement harness; it is not enabled in normal runs and must be removed or
   replaced by a trace sink before release hardening.

@@ -40,16 +40,24 @@ function Get-ProcessCpuSeconds {
         return ([double]$process.UserModeTime + [double]$process.KernelModeTime) / 10000000.0
     }
 
-function Get-StoreBytes {
-    if (-not $env:LOCALAPPDATA) { return [uint64]0 }
-    $dbPath = Join-Path (Join-Path $env:LOCALAPPDATA 'SystemDoctor') 'metrics.db'
-    $total = [uint64]0
-    foreach ($candidate in @($dbPath, "$dbPath-wal", "$dbPath-shm")) {
-        if (Test-Path -LiteralPath $candidate) {
-            $total += [uint64](Get-Item -LiteralPath $candidate).Length
-        }
+function Get-StoreSizes {
+    if (-not $env:LOCALAPPDATA) {
+        return [ordered]@{ main = [uint64]0; wal = [uint64]0; shm = [uint64]0; total = [uint64]0 }
     }
-    return $total
+    $dbPath = Join-Path (Join-Path $env:LOCALAPPDATA 'SystemDoctor') 'metrics.db'
+    $sizeOf = {
+        param([string]$Path)
+        if (Test-Path -LiteralPath $Path) { [uint64](Get-Item -LiteralPath $Path).Length } else { [uint64]0 }
+    }
+    $main = & $sizeOf $dbPath
+    $wal = & $sizeOf "$dbPath-wal"
+    $shm = & $sizeOf "$dbPath-shm"
+    return [ordered]@{
+        main = $main
+        wal = $wal
+        shm = $shm
+        total = ($main + $wal + $shm)
+    }
 }
 
 function Get-TreeMemoryMb {
@@ -77,7 +85,7 @@ $privateSamples = New-Object System.Collections.Generic.List[double]
 $workingSetSamples = New-Object System.Collections.Generic.List[double]
 $treeSamples = New-Object System.Collections.Generic.List[double]
 $startedAt = (Get-Date).ToString('o')
-$dbStartBytes = Get-StoreBytes
+$dbStart = Get-StoreSizes
 
 try {
     $launchWatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -140,7 +148,7 @@ try {
     $app.Refresh()
     $cpuEnd = Get-ProcessCpuSeconds -ProcessId $app.Id
     $ioEnd = Get-ProcessIoCumulative -ProcessId $app.Id
-    $dbEndBytes = Get-StoreBytes
+    $dbEnd = Get-StoreSizes
 
     # Capture the closed-window process state before reopening to read the UI.
     $webviewsAtMeasurementEnd = @(Get-AppWebViewProcessIds).Count
@@ -261,9 +269,16 @@ try {
             webviewWriteBytes = [uint64]$webviewWriteBytes
         }
         database = [ordered]@{
-            bytesStart = [uint64]$dbStartBytes
-            bytesEnd = [uint64]$dbEndBytes
-            growthBytes = [uint64]($dbEndBytes - $dbStartBytes)
+            mainBytesStart = [uint64]$dbStart.main
+            mainBytesEnd = [uint64]$dbEnd.main
+            walBytesStart = [uint64]$dbStart.wal
+            walBytesEnd = [uint64]$dbEnd.wal
+            shmBytesEnd = [uint64]$dbEnd.shm
+            mainGrowthBytes = [int64]($dbEnd.main - $dbStart.main)
+            walGrowthBytes = [int64]($dbEnd.wal - $dbStart.wal)
+            totalBytesStart = [uint64]$dbStart.total
+            totalBytesEnd = [uint64]$dbEnd.total
+            totalGrowthBytes = [int64]($dbEnd.total - $dbStart.total)
         }
         ui = [ordered]@{
             samplesBefore = $samplesBefore

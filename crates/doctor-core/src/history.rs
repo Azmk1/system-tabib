@@ -88,6 +88,8 @@ mod tests {
         MetricSample {
             seq,
             captured_at_ms: seq * 1_000,
+            interval_ms: 1_000,
+            gap_before_ms: 0,
             cpu: CpuMetrics {
                 total_usage_pct: 10.0,
                 per_core_usage_pct: vec![10.0],

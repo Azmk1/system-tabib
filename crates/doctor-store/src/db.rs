@@ -2,19 +2,30 @@
 //!
 //! All values crossing this boundary are typed. SQL is parameterised; there is
 //! no string-built query anywhere in the store.
+//!
+//! Schema v2 replaces the repeated JSON payload with typed columns and two
+//! compact blobs. Static volume facts live once in `volume`; the CPU brand lives
+//! once in `setting`. The 742 B/row v1 shape was dominated by repeated labels and
+//! field names, not by the measurements themselves.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use doctor_core::{HistoryPoint, MetricSample};
+use doctor_core::{CpuMetrics, DiskMetrics, HistoryPoint, MemoryMetrics, MetricSample};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 
+use crate::codec::{
+    CodecError, VolumeMeta, decode_disks, decode_per_core, encode_disks, encode_per_core,
+};
 use crate::config::{CHART_POINTS, StoreConfig};
 use crate::metrics::StoredSample;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+const CPU_BRAND_KEY: &str = "telemetry.cpu_brand";
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE IF NOT EXISTS metric_sample (
@@ -36,11 +47,47 @@ CREATE TABLE IF NOT EXISTS setting (
 );
 "#;
 
+const MIGRATION_2_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS setting (
+    key           TEXT PRIMARY KEY,
+    value         TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE metric_sample_v2 (
+    seq                  INTEGER PRIMARY KEY,
+    captured_at_ms       INTEGER NOT NULL,
+    interval_ms          INTEGER NOT NULL,
+    gap_before_ms        INTEGER NOT NULL DEFAULT 0,
+    cpu_pct              REAL    NOT NULL,
+    per_core             BLOB    NOT NULL,
+    memory_pct           REAL    NOT NULL,
+    memory_total_bytes   INTEGER NOT NULL,
+    memory_used_bytes    INTEGER NOT NULL,
+    memory_available_bytes INTEGER NOT NULL,
+    swap_total_bytes     INTEGER NOT NULL,
+    swap_used_bytes      INTEGER NOT NULL,
+    disk_pct             REAL    NOT NULL,
+    disks                BLOB    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS volume (
+    id           INTEGER PRIMARY KEY,
+    mount_point  TEXT NOT NULL,
+    label        TEXT NOT NULL,
+    file_system  TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    removable    INTEGER NOT NULL,
+    -- One row per observed metadata revision. A label/filesystem change creates
+    -- a new row instead of rewriting what old samples meant.
+    UNIQUE(mount_point, label, file_system, kind, removable)
+);
+"#;
+
 #[derive(Debug)]
 pub enum StoreError {
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
     Json(serde_json::Error),
+    Decode(CodecError),
     NewerSchema { found: i64, supported: i64 },
     Corrupt(String),
     Unavailable(String),
@@ -52,6 +99,7 @@ impl fmt::Display for StoreError {
             Self::Sqlite(error) => write!(f, "sqlite: {error}"),
             Self::Io(error) => write!(f, "filesystem: {error}"),
             Self::Json(error) => write!(f, "sample encoding: {error}"),
+            Self::Decode(error) => write!(f, "stored sample decoding: {error}"),
             Self::NewerSchema { found, supported } => write!(
                 f,
                 "database schema {found} is newer than this build supports ({supported}); update System Doctor"
@@ -82,6 +130,12 @@ impl From<serde_json::Error> for StoreError {
     }
 }
 
+impl From<CodecError> for StoreError {
+    fn from(value: CodecError) -> Self {
+        Self::Decode(value)
+    }
+}
+
 impl StoreError {
     fn is_corruption(&self) -> bool {
         match self {
@@ -106,7 +160,10 @@ pub struct StoreOpen {
 pub struct StoreStats {
     pub rows: u64,
     pub oldest_ms: Option<u64>,
+    /// Main database plus WAL, matching the historical `db_bytes` meaning.
     pub db_bytes: u64,
+    pub main_bytes: u64,
+    pub wal_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,27 +287,7 @@ impl Store {
             });
         }
         let transaction = self.conn.transaction()?;
-        {
-            let mut statement = transaction.prepare(
-                "INSERT INTO metric_sample
-                 (seq, captured_at_ms, interval_ms, gap_before_ms, cpu_pct, memory_pct, disk_pct, detail_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
-            for stored in batch {
-                let sample = &stored.sample;
-                let detail = serde_json::to_string(sample)?;
-                statement.execute(params![
-                    sample.seq as i64,
-                    sample.captured_at_ms as i64,
-                    stored.interval_ms as i64,
-                    stored.gap_before_ms as i64,
-                    f64::from(sample.cpu.total_usage_pct),
-                    f64::from(sample.memory.used_pct),
-                    sample.max_disk_used_pct(),
-                    detail,
-                ])?;
-            }
-        }
+        insert_rows(&transaction, batch)?;
         let evicted = trim_to_rows(&transaction, self.max_rows)?;
         transaction.commit()?;
         Ok(InsertReport {
@@ -341,27 +378,80 @@ impl Store {
         Ok(points)
     }
 
+    /// Full samples for inspection and restore tests, oldest first. The dashboard
+    /// does not call this: it receives only the bounded chart projection.
     pub fn recent_samples(&self, limit: usize) -> Result<Vec<MetricSample>, StoreError> {
+        let volumes = load_volumes(&self.conn)?;
+        let brand = cpu_brand(&self.conn)?;
         let mut statement = self.conn.prepare(
-            "SELECT detail_json FROM metric_sample
+            "SELECT seq, captured_at_ms, interval_ms, gap_before_ms,
+                    cpu_pct, per_core, memory_pct,
+                    memory_total_bytes, memory_used_bytes, memory_available_bytes,
+                    swap_total_bytes, swap_used_bytes, disks
+             FROM metric_sample
              ORDER BY captured_at_ms DESC, seq DESC LIMIT ?1",
         )?;
         let mut samples: Vec<MetricSample> = statement
             .query_map(params![limit.clamp(1, 10_000) as i64], |row| {
-                row.get::<_, String>(0)
+                let per_core = row.get::<_, Vec<u8>>(5)?;
+                let disk_blob = row.get::<_, Vec<u8>>(12)?;
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    per_core,
+                    row.get::<_, f64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, i64>(10)?,
+                    row.get::<_, i64>(11)?,
+                    disk_blob,
+                ))
             })?
-            .map(|value| {
-                value.and_then(|json| {
-                    serde_json::from_str(&json).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            0,
-                            rusqlite::types::Type::Text,
-                            Box::new(error),
-                        )
-                    })
+            .map(|row| -> Result<MetricSample, StoreError> {
+                let (
+                    seq,
+                    captured,
+                    interval,
+                    gap,
+                    cpu_pct,
+                    per_core_blob,
+                    memory_pct,
+                    memory_total,
+                    memory_used,
+                    memory_available,
+                    swap_total,
+                    swap_used,
+                    disk_blob,
+                ) = row?;
+                let per_core = decode_per_core(&per_core_blob)?;
+                let disks = decode_disks(&disk_blob, &volumes)?;
+                Ok(MetricSample {
+                    seq: seq.max(0) as u64,
+                    captured_at_ms: captured.max(0) as u64,
+                    interval_ms: interval.max(0) as u64,
+                    gap_before_ms: gap.max(0) as u64,
+                    cpu: CpuMetrics {
+                        total_usage_pct: cpu_pct as f32,
+                        core_count: per_core.len(),
+                        per_core_usage_pct: per_core,
+                        brand: brand.clone(),
+                    },
+                    memory: MemoryMetrics {
+                        total_bytes: memory_total.max(0) as u64,
+                        used_bytes: memory_used.max(0) as u64,
+                        available_bytes: memory_available.max(0) as u64,
+                        used_pct: memory_pct as f32,
+                        swap_total_bytes: swap_total.max(0) as u64,
+                        swap_used_bytes: swap_used.max(0) as u64,
+                    },
+                    disks,
                 })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, StoreError>>()?;
         samples.reverse();
         Ok(samples)
     }
@@ -388,10 +478,13 @@ impl Store {
             })
             .optional()?
             .flatten();
+        let (main_bytes, wal_bytes) = database_sizes(&self.path);
         Ok(StoreStats {
             rows: rows.max(0) as u64,
             oldest_ms: oldest.map(|millis| millis.max(0) as u64),
-            db_bytes: database_bytes(&self.path),
+            db_bytes: main_bytes.saturating_add(wal_bytes),
+            main_bytes,
+            wal_bytes,
         })
     }
 
@@ -415,11 +508,12 @@ impl Store {
             .query_row("PRAGMA page_size", [], |row| row.get(0))?)
     }
 
-    /// `(average, maximum)` JSON payload size. Measurement tooling uses this to
-    /// extrapolate daily growth without reading every row into the UI process.
-    pub fn detail_size_stats(&self) -> Result<(u64, u64), StoreError> {
+    /// `(average, maximum)` encoded payload size for per-core + disk blobs.
+    /// Measurement tooling uses this to explain growth without reading samples.
+    pub fn payload_size_stats(&self) -> Result<(u64, u64), StoreError> {
         let (average, maximum): (Option<f64>, Option<i64>) = self.conn.query_row(
-            "SELECT AVG(LENGTH(detail_json)), MAX(LENGTH(detail_json)) FROM metric_sample",
+            "SELECT AVG(LENGTH(per_core) + LENGTH(disks)), MAX(LENGTH(per_core) + LENGTH(disks))
+             FROM metric_sample",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
@@ -448,19 +542,257 @@ fn migrate(conn: &Connection) -> Result<i64, StoreError> {
         return Ok(found);
     }
 
-    // Forward-only. A future migration is a new match arm plus a new SQL
-    // constant; the version row and the schema change commit together.
-    if found < 1 {
+    // A brand-new database can be created directly at the current schema. This
+    // avoids creating v1, copying zero rows, and vacuuming on every first launch.
+    if found == 0 && !table_exists(conn, "metric_sample")? {
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute_batch(MIGRATION_2_SCHEMA)?;
+        transaction.execute_batch(
+            "ALTER TABLE metric_sample_v2 RENAME TO metric_sample;
+             CREATE INDEX metric_sample_time ON metric_sample(captured_at_ms);",
+        )?;
+        transaction.execute("INSERT INTO schema_meta(version) VALUES (2)", [])?;
+        transaction.commit()?;
+        return Ok(SCHEMA_VERSION);
+    }
+
+    // Forward-only. Each migration and its version row commit together.
+    let mut version = found;
+    if version < 1 {
+        // A pre-versioning database is treated as v1. `MIGRATION_1` is idempotent
+        // for a table that already exists; the version row is what was missing.
         let transaction = conn.unchecked_transaction()?;
         transaction.execute_batch(MIGRATION_1)?;
-        transaction.execute(
-            "INSERT INTO schema_meta(version) VALUES (?1)",
-            params![SCHEMA_VERSION],
-        )?;
+        transaction.execute("INSERT INTO schema_meta(version) VALUES (1)", [])?;
         transaction.commit()?;
+        version = 1;
+    }
+    if version < 2 {
+        migrate_v1_to_v2(conn)?;
+        // The copy leaves the old table's pages on the freelist. Leaving them
+        // there would keep a migrated 64 MiB database above the 25 MiB target
+        // until reuse, so compact once at the migration boundary.
+        conn.execute_batch("VACUUM;")?;
     }
 
     Ok(SCHEMA_VERSION)
+}
+
+/// One-time v1 → v2 conversion. The old JSON is decoded into the core type, so
+/// no sample is silently dropped. A malformed row aborts the transaction and the
+/// original database remains readable by the previous build.
+fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn migrate_v1_to_v2(conn: &Connection) -> Result<(), StoreError> {
+    let transaction = conn.unchecked_transaction()?;
+    // Rename first so the shared insert helper always targets the new table.
+    // The old index goes away with the old table; the new one is built after the
+    // conversion, which is cheaper than maintaining it during the copy.
+    transaction.execute_batch("ALTER TABLE metric_sample RENAME TO metric_sample_v1;")?;
+    transaction.execute_batch(MIGRATION_2_SCHEMA)?;
+    transaction.execute_batch("ALTER TABLE metric_sample_v2 RENAME TO metric_sample;")?;
+
+    let mut last_seq = 0i64;
+    loop {
+        let rows: Vec<(i64, i64, i64, i64, String)> = {
+            let mut statement = transaction.prepare(
+                "SELECT seq, captured_at_ms, interval_ms, gap_before_ms, detail_json
+                 FROM metric_sample_v1 WHERE seq > ?1 ORDER BY seq LIMIT 256",
+            )?;
+            statement
+                .query_map(params![last_seq], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?
+        };
+        if rows.is_empty() {
+            break;
+        }
+
+        let mut batch = Vec::with_capacity(rows.len());
+        for (seq, captured_at_ms, interval_ms, gap_before_ms, json) in &rows {
+            let mut sample: MetricSample = serde_json::from_str(json)?;
+            // The columns are authoritative for identity and timing; the JSON is
+            // authoritative for the metric payload.
+            sample.seq = (*seq).max(0) as u64;
+            sample.captured_at_ms = (*captured_at_ms).max(0) as u64;
+            batch.push(StoredSample::new(
+                sample,
+                (*interval_ms).max(0) as u64,
+                (*gap_before_ms).max(0) as u64,
+            ));
+        }
+        insert_rows(&transaction, &batch)?;
+        last_seq = rows.last().map_or(last_seq, |row| row.0);
+    }
+
+    transaction.execute_batch(
+        "DROP TABLE metric_sample_v1;
+         CREATE INDEX metric_sample_time ON metric_sample(captured_at_ms);",
+    )?;
+    transaction.execute("INSERT INTO schema_meta(version) VALUES (2)", [])?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn insert_rows(transaction: &Transaction<'_>, batch: &[StoredSample]) -> Result<(), StoreError> {
+    let mut insert = transaction.prepare(
+        "INSERT INTO metric_sample
+         (seq, captured_at_ms, interval_ms, gap_before_ms, cpu_pct, per_core,
+          memory_pct, memory_total_bytes, memory_used_bytes, memory_available_bytes,
+          swap_total_bytes, swap_used_bytes, disk_pct, disks)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+    )?;
+    let mut volumes = VolumeCache::default();
+
+    for stored in batch {
+        let sample = &stored.sample;
+        let per_core = encode_per_core(&sample.cpu.per_core_usage_pct);
+        let volume_ids = sample
+            .disks
+            .iter()
+            .map(|disk| volumes.resolve(transaction, disk))
+            .collect::<Result<Vec<_>, _>>()?;
+        let disks = encode_disks(&sample.disks, &volume_ids)?;
+        insert.execute(params![
+            sample.seq as i64,
+            sample.captured_at_ms as i64,
+            stored.interval_ms as i64,
+            stored.gap_before_ms as i64,
+            f64::from(sample.cpu.total_usage_pct),
+            per_core,
+            f64::from(sample.memory.used_pct),
+            sample.memory.total_bytes as i64,
+            sample.memory.used_bytes as i64,
+            sample.memory.available_bytes as i64,
+            sample.memory.swap_total_bytes as i64,
+            sample.memory.swap_used_bytes as i64,
+            sample.max_disk_used_pct(),
+            disks,
+        ])?;
+    }
+
+    if let Some(brand) = batch
+        .iter()
+        .rev()
+        .map(|stored| stored.sample.cpu.brand.trim())
+        .find(|brand| !brand.is_empty())
+    {
+        let existing = cpu_brand(transaction)?;
+        if existing != brand {
+            transaction.execute(
+                "INSERT INTO setting(key, value, updated_at_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                                                updated_at_ms = excluded.updated_at_ms",
+                params![CPU_BRAND_KEY, brand, now_ms() as i64],
+            )?;
+        }
+    }
+    Ok(())
+}
+#[derive(Default)]
+struct VolumeCache {
+    entries: HashMap<VolumeMeta, i64>,
+}
+
+impl VolumeCache {
+    fn resolve(
+        &mut self,
+        transaction: &Transaction<'_>,
+        disk: &DiskMetrics,
+    ) -> Result<i64, StoreError> {
+        let meta = VolumeMeta {
+            label: disk.label.clone(),
+            mount_point: disk.mount_point.clone(),
+            file_system: disk.file_system.clone(),
+            kind: disk.kind.clone(),
+            removable: disk.removable,
+        };
+        if let Some(id) = self.entries.get(&meta) {
+            return Ok(*id);
+        }
+
+        let existing: Option<i64> = transaction
+            .query_row(
+                "SELECT id FROM volume
+                 WHERE mount_point = ?1 AND label = ?2 AND file_system = ?3
+                   AND kind = ?4 AND removable = ?5",
+                params![
+                    meta.mount_point,
+                    meta.label,
+                    meta.file_system,
+                    meta.kind,
+                    i64::from(meta.removable)
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let id = match existing {
+            Some(id) => id,
+            None => transaction.query_row(
+                "INSERT INTO volume(mount_point, label, file_system, kind, removable)
+                 VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                params![
+                    meta.mount_point,
+                    meta.label,
+                    meta.file_system,
+                    meta.kind,
+                    i64::from(meta.removable)
+                ],
+                |row| row.get::<_, i64>(0),
+            )?,
+        };
+        self.entries.insert(meta, id);
+        Ok(id)
+    }
+}
+
+fn load_volumes(conn: &Connection) -> Result<HashMap<i64, VolumeMeta>, StoreError> {
+    let mut statement =
+        conn.prepare("SELECT id, label, mount_point, file_system, kind, removable FROM volume")?;
+    let volumes = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                VolumeMeta {
+                    label: row.get(1)?,
+                    mount_point: row.get(2)?,
+                    file_system: row.get(3)?,
+                    kind: row.get(4)?,
+                    removable: row.get::<_, i64>(5)? != 0,
+                },
+            ))
+        })?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    Ok(volumes)
+}
+
+fn cpu_brand(conn: &Connection) -> Result<String, StoreError> {
+    let brand = conn
+        .query_row(
+            "SELECT value FROM setting WHERE key = ?1",
+            params![CPU_BRAND_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    Ok(brand)
 }
 
 fn trim_to_rows(transaction: &Transaction<'_>, max_rows: u64) -> Result<u64, StoreError> {
@@ -506,10 +838,10 @@ impl Store {
     }
 }
 
-fn database_bytes(path: &Path) -> u64 {
+fn database_sizes(path: &Path) -> (u64, u64) {
     let main = fs::metadata(path).map_or(0, |metadata| metadata.len());
     let wal = fs::metadata(path_with_suffix(path, "-wal")).map_or(0, |metadata| metadata.len());
-    main.saturating_add(wal)
+    (main, wal)
 }
 
 fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -551,4 +883,10 @@ fn corruption_or_sqlite(error: rusqlite::Error) -> StoreError {
         }
         _ => StoreError::Sqlite(error),
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
 }

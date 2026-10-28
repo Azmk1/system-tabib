@@ -19,9 +19,10 @@ fn main() {
 
     match Store::open(&path, StoreConfig::default()) {
         Ok((store, open)) => {
+            store.checkpoint().expect("checkpoint");
             let stats = store.stats().expect("stats");
             let points = store.chart_points(now, CHART_POINTS).expect("chart");
-            let (avg_detail, max_detail) = store.detail_size_stats().expect("detail sizes");
+            let (avg_payload, max_payload) = store.payload_size_stats().expect("payload sizes");
             let report = serde_json::json!({
                 "schemaVersion": open.schema_version,
                 "nextSeq": open.next_seq,
@@ -29,9 +30,11 @@ fn main() {
                 "rows": stats.rows,
                 "oldestMs": stats.oldest_ms,
                 "dbBytes": stats.db_bytes,
+                "mainDbBytes": stats.main_bytes,
+                "walBytes": stats.wal_bytes,
                 "chartPoints": points.len(),
-                "avgDetailJsonBytes": avg_detail,
-                "maxDetailJsonBytes": max_detail,
+                "avgPayloadBytes": avg_payload,
+                "maxPayloadBytes": max_payload,
             });
             println!("{report}");
         }

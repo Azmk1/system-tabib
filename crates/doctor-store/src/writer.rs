@@ -37,6 +37,8 @@ pub struct StoreStatus {
     pub rows: u64,
     pub oldest_ms: Option<u64>,
     pub db_bytes: u64,
+    pub main_db_bytes: u64,
+    pub wal_bytes: u64,
     pub pending: usize,
     pub peak_pending: usize,
     pub queue_capacity: usize,
@@ -73,7 +75,10 @@ pub struct StoreSender {
 impl StoreSender {
     /// Non-blocking by contract. A full queue drops its oldest pending sample;
     /// it never applies backpressure to the sampler.
-    pub fn enqueue(&self, sample: MetricSample, interval_ms: u64) {
+    pub fn enqueue(&self, mut sample: MetricSample, interval_ms: u64) {
+        // The sampler owns the cadence; make the queued sample self-describing
+        // for the dashboard and for any future in-memory evaluator.
+        sample.interval_ms = interval_ms;
         let point = HistoryPoint::from(&sample);
         let Some(queue) = &self.queue else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -169,6 +174,8 @@ pub fn start(
                 rows: 0,
                 oldest_ms: None,
                 db_bytes: 0,
+                main_bytes: 0,
+                wal_bytes: 0,
             });
             let status = StoreStatus {
                 state: StoreState::Running,
@@ -179,6 +186,8 @@ pub fn start(
                 rows: stats.rows,
                 oldest_ms: stats.oldest_ms,
                 db_bytes: stats.db_bytes,
+                main_db_bytes: stats.main_bytes,
+                wal_bytes: stats.wal_bytes,
                 pending: 0,
                 peak_pending: 0,
                 queue_capacity: config.queue_capacity,
@@ -224,6 +233,8 @@ pub fn start(
                         rows: 0,
                         oldest_ms: None,
                         db_bytes: 0,
+                        main_db_bytes: 0,
+                        wal_bytes: 0,
                         pending: 0,
                         peak_pending: 0,
                         queue_capacity: config.queue_capacity,
@@ -257,6 +268,8 @@ pub fn start(
                 rows: 0,
                 oldest_ms: None,
                 db_bytes: 0,
+                main_db_bytes: 0,
+                wal_bytes: 0,
                 pending: 0,
                 peak_pending: 0,
                 queue_capacity: config.queue_capacity,
@@ -383,6 +396,8 @@ fn writer_loop(
             view.status.rows = stats.rows;
             view.status.oldest_ms = stats.oldest_ms;
             view.status.db_bytes = stats.db_bytes;
+            view.status.main_db_bytes = stats.main_bytes;
+            view.status.wal_bytes = stats.wal_bytes;
         }
     }
 }
@@ -456,6 +471,8 @@ fn mark_running(
             view.status.rows = stats.rows;
             view.status.oldest_ms = stats.oldest_ms;
             view.status.db_bytes = stats.db_bytes;
+            view.status.main_db_bytes = stats.main_bytes;
+            view.status.wal_bytes = stats.wal_bytes;
         }
     }
 }

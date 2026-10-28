@@ -63,6 +63,7 @@ fn report_serializes_to_the_documented_wire_contract() {
         "healthScore must be camelCase"
     );
     assert_eq!(json["samplesAnalyzed"], 32);
+    assert_eq!(json["evidenceSpanMs"], 31_000);
     assert_eq!(json["rulesEvaluated"], 3);
     assert_eq!(json["status"], "attention");
 
@@ -76,4 +77,9 @@ fn report_serializes_to_the_documented_wire_contract() {
             .is_some_and(|e| !e.is_empty())
     );
     assert!(finding["recommendation"].is_string());
+    assert!(
+        finding["limitations"]
+            .as_array()
+            .is_some_and(|lines| !lines.is_empty())
+    );
 }

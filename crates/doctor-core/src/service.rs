@@ -301,13 +301,29 @@ fn sampler_loop<C: Collector>(
     control: Arc<Control>,
     observer: Option<SampleObserver>,
 ) {
+    let mut last_captured: Option<u64> = None;
     while control.wait_for_tick() {
         let started = Instant::now();
-        let sample = collector.collect();
+        let interval_ms = control.interval_ms();
+        let mut sample = collector.collect();
         let micros = started.elapsed().as_micros() as u64;
+        sample.interval_ms = interval_ms;
+        if let Some(last) = last_captured {
+            // A backwards clock and a duplicate timestamp are discontinuities
+            // too, but saturating subtraction would turn them into zero. Leave
+            // `gap_before_ms` empty there; the rule window also checks timestamp
+            // ordering and will not join them.
+            if sample.captured_at_ms > last {
+                let delta = sample.captured_at_ms - last;
+                if delta > interval_ms.saturating_mul(3) {
+                    sample.gap_before_ms = delta;
+                }
+            }
+        }
+        last_captured = Some(sample.captured_at_ms);
 
         if let Some(observer) = observer.as_ref() {
-            observer(sample.clone(), control.interval_ms());
+            observer(sample.clone(), interval_ms);
         }
 
         let mut state = shared.write().unwrap_or_else(|e| e.into_inner());
@@ -395,6 +411,63 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "shutdown took {elapsed:?}; the sampler is not interruptible"
         );
+    }
+
+    struct GapCollector {
+        seq: u64,
+    }
+
+    impl Collector for GapCollector {
+        fn platform_info(&self) -> PlatformInfo {
+            PlatformInfo {
+                os_name: "Test OS".into(),
+                os_version: "1".into(),
+                kernel_version: "1".into(),
+                host_name: "test-host".into(),
+                cpu_brand: "Test CPU".into(),
+                core_count: 1,
+                total_memory_bytes: 1024,
+            }
+        }
+
+        fn collect(&mut self) -> MetricSample {
+            self.seq += 1;
+            let mut sample = crate::fixtures::Scenarios::new().count(1).build().remove(0);
+            sample.seq = self.seq;
+            sample.captured_at_ms =
+                1_700_000_000_000 + self.seq * 500 + if self.seq == 2 { 60_000 } else { 0 };
+            sample
+        }
+    }
+
+    #[test]
+    fn sampler_marks_a_real_elapsed_gap_and_keeps_the_interval() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = Arc::clone(&seen);
+        let observer: SampleObserver = Arc::new(move |sample, interval_ms| {
+            observed.lock().expect("seen").push((sample, interval_ms));
+        });
+        let mut monitor = MonitorHandle::start_observed(
+            MonitorConfig {
+                interval_ms: 500,
+                ..MonitorConfig::default()
+            },
+            GapCollector { seq: 0 },
+            Some(observer),
+        )
+        .expect("monitor");
+        thread::sleep(Duration::from_millis(1_600));
+        monitor.shutdown();
+
+        let seen = seen.lock().expect("seen");
+        assert!(seen.len() >= 2);
+        assert!(seen.iter().all(|(_, interval)| *interval == 500));
+        assert!(
+            seen.iter()
+                .any(|(sample, _)| sample.gap_before_ms >= 60_000),
+            "the sampler must mark the jump: {seen:?}"
+        );
+        assert!(seen.iter().all(|(sample, _)| sample.interval_ms == 500));
     }
 
     #[test]

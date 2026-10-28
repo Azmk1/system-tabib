@@ -91,6 +91,8 @@ impl SysCollector {
         MetricSample {
             seq: self.seq,
             captured_at_ms: now_ms(),
+            interval_ms: 0,
+            gap_before_ms: 0,
             cpu: collect_cpu(&self.system),
             memory,
             disks: collect_disks(&self.disks),

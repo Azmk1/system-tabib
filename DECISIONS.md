@@ -303,14 +303,14 @@ No rollup table until measurement demands one.
 **Approved at review (D3), subject to measured storage, retention and write
 overhead.** Storage-pressure behaviour is ADR-034.
 
-**Consequences.** ~86 400 rows/day at 1 s. Measured size is **742 B/row and
-52–64 MB/day**, which misses the 25 MB/day target; the 64 MiB page cap bounds the
-file and the miss is recorded rather than tuned away. A power cut loses at most
-15 s of metrics (acceptable, stated in the UI). The `bundled` feature needs a C
-compiler at build time, which the Windows MSVC toolchain already provides. The
-writer never blocks the sampler: a bounded 64-slot queue drops the oldest pending
-sample if the disk stalls, and a storage-full database pauses writes instead of
-deleting history.
+**Consequences.** ~86 400 rows/day at 1 s. The original v1 JSON shape measured
+**742 B/row and 52–64 MB/day**, a recorded miss; schema v2 later reduced this to
+233.29 B/row / 19.22 MiB per 24 h without lowering fidelity (ADR-040). The 64 MiB
+page cap bounds the file. A power cut loses at most 15 s of metrics (acceptable,
+stated in the UI). The `bundled` feature needs a C compiler at build time, which
+the Windows MSVC toolchain already provides. The writer never blocks the sampler:
+a bounded 64-slot queue drops the oldest pending sample if the disk stalls, and a
+storage-full database pauses writes instead of deleting history.
 
 **Rejected:** SQLx (async runtime and pool for one local writer), redb (no SQL for
 retention/aggregation, more code for the same result), an in-memory-only history
@@ -665,6 +665,9 @@ baseline, not the old 1 s one.
 
 ## ADR-038 — Full-detail rows stay raw; the 25 MB/day target is recorded as missed
 
+> **Superseded by ADR-040** for the storage representation and size result. Kept
+> as the record of the original miss and why no budget was rewritten.
+
 **Context.** The approved D3 decision asked for raw 24 h samples first, subject to
 measured storage. The implemented full `MetricSample` detail is 606 B of JSON per
 row, 742 B/row with index/pages. The benchmark projects 52.6 MB/day; 624 real rows
@@ -700,3 +703,62 @@ deletes rows older than 24 h or beyond the 120 k row cap.
 shows the reason and drop count. No valid history is deleted to recover space;
 a user must free space or wait for retention. Tests cover the pause, caps, queue
 saturation and shutdown flush.
+
+---
+
+## ADR-040 — Schema v2: typed rows and compact blobs; gap-split evidence
+
+**Context.** ADR-038 left a measured 2.1–2.6× storage miss. Profiling a copy of
+the real 624-row database showed **742 B/row**: 606 B of `detail_json` dominated
+by repeated field names, a repeated CPU brand, repeated volume labels and
+JSON float text. Table pages were 689 B/row and the time index 26.3 B/row. The
+approved D3 requirement is 24 h of raw 1 s telemetry at ≤ 25 MiB/day, without
+silently lowering fidelity. Separately, rules could join samples across a
+sleep/resume or sampler stall because the window builder only looked at count
+and elapsed time.
+
+**Decision.**
+
+- Store typed columns for CPU/memory values and exact byte counters. Per-core
+  percentages use a fixed-point `u16` blob at 0.01 % resolution; six cores cost
+  12 B and twelve cost 24 B.
+- Store one compact disk blob with a version byte, volume count, and varint
+  total/free/used bytes. Volume identity, label, filesystem and kind live in a
+  `volume` dimension table keyed by immutable metadata revisions, so a later
+  label change creates a new revision instead of rewriting the meaning of old
+  samples. CPU brand is written once in `setting`.
+- Migrate v1 row-by-row through the core `MetricSample` type, then drop the old
+  table, build the new index and `VACUUM` once. A malformed row aborts the
+  transaction and leaves the v1 file intact. New databases are created directly
+  at v2, avoiding a zero-row copy and vacuum on first launch.
+- Keep 24 h retention, the 120 k-row cap, 64 MiB page cap, one writer, WAL,
+  bounded queue and corruption preservation unchanged.
+- Add `interval_ms` and `gap_before_ms` to every sample. `contiguous_tail`
+  starts a new evidence run at an explicit gap, a backwards/duplicate timestamp,
+  or a delta over 3× the requested interval. Reports publish `evidence_span_ms`
+  and stay `warming_up` until they have at least six samples and 15 s of
+  contiguous evidence. No sustained rule can join the two sides of a gap.
+- Add `limitations` to every finding. Direct disk capacity findings still fire
+  after a gap and say they are point-in-time measurements.
+
+**Rejected:** compression or a complex pipeline before profiling; rollups that
+would replace full-resolution 24 h history; lowering the sampling rate; raising
+the budget; restoring the rule window across restart without a gap model. Also
+not claimed: a physical SSD write measurement. The available counters are
+logical process I/O and database file sizes, not drive-level writes.
+
+**Consequences.** Three independent 24 h fills produced byte-identical
+**20,156,416 B / 86,400 rows (233.29 B/row)** files: 141 B/row of encoded
+payload, 216.18 B/row of table pages and 16.83 B/row of time index. Main+WAL at
+the 24 h mark was 23,789,216 B (22.69 MiB), passing the 25 MiB target with
+2.31 MiB headroom. A real two-volume database measured 165.5 B/row (~14.3 MB/day).
+The cost is per-core storage at 0.01 % resolution rather than raw `f32` bits, and
+volume metadata is interpreted per revision. The v1→v2 migration took 0.389 s on
+a copy of the real 624-row database and restored every row.
+
+Gap behavior is deterministic and covered by fixtures for a five-minute gap,
+explicit gap metadata with adjacent timestamps, a backwards clock, an interval
+change, a short post-gap run and a direct disk finding across a gap. The
+foreground median rose from 1.703 % to 1.869 %, and tree private memory ranges
+rose 4.5–20.5 MB; all six runs remain under the 3 % CPU budget, but the increase
+is recorded as a regression. Physical sleep/resume and the collector source label remain open.

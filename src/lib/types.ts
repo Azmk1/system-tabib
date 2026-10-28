@@ -39,6 +39,8 @@ export interface DiskMetrics {
 export interface MetricSample {
   seq: number;
   capturedAtMs: number;
+  intervalMs: number;
+  gapBeforeMs: number;
   cpu: CpuMetrics;
   memory: MemoryMetrics;
   disks: DiskMetrics[];
@@ -69,6 +71,7 @@ export interface Finding {
   title: string;
   summary: string;
   evidence: Evidence[];
+  limitations: string[];
   recommendation: string;
   directMeasurement: boolean;
 }
@@ -76,6 +79,7 @@ export interface Finding {
 export interface DiagnosticReport {
   generatedAtMs: number;
   samplesAnalyzed: number;
+  evidenceSpanMs: number;
   rulesEvaluated: number;
   healthScore: number;
   status: HealthStatus;
@@ -122,6 +126,8 @@ export interface StoreStatus {
   rows: number;
   oldestMs: number | null;
   dbBytes: number;
+  mainDbBytes: number;
+  walBytes: number;
   pending: number;
   peakPending: number;
   queueCapacity: number;

@@ -63,7 +63,7 @@ caps, restart recovery, the `doctor-platform` extraction, a 20-cycle soak and a
 10-minute background measurement are recorded in `docs/PROGRESS.md` §3.3. Process
 expansion, notifications and the remaining rule work are still not authorised.
 
-**Completed in this increment:**
+**Completed before this increment:**
 
 - Tray-resident lifecycle (verified again over 20 cycles with the store attached).
 - SQLite (rusqlite bundled, WAL) 24 h history: batched writes, retention sweep,
@@ -73,40 +73,50 @@ expansion, notifications and the remaining rule work are still not authorised.
 - 20-cycle lifecycle soak, 604 s background run on the final binary, six
   foreground runs, queue and flush-latency measurement.
 
+**Storage/gap increment (complete):** profiling showed v1 cost 742 B/row because
+`detail_json` repeated field names, CPU brand and volume labels. Schema v2 uses
+typed columns and compact per-core/disk blobs, keeping every raw 1 Hz sample at
+233.29 B/row — **20,156,416 B (19.22 MiB) per 24 h**, 22.69 MiB including WAL, all
+three fills byte-identical. Rules now split windows at gaps, backward clocks and
+stalls; reports carry `evidenceSpanMs` and stay `warming_up` without 15 s of
+contiguous evidence; findings carry explicit limitations. Evidence:
+`docs/PROGRESS.md` §3.4.
+
 **Remaining Phase 1 (not authorised / partial):**
 
-- Adaptive 1–5 s sampling with hysteresis, gap-aware rule windows and effective
-  interval carried with each sample.
+- Adaptive 1–5 s sampling with hysteresis. Configurable intervals and gap-aware
+  rule windows are done; the automatic policy is not.
 - Process metrics: total counts, top-5 CPU, top-5 memory at a 5 s cadence, in
   memory only.
-- Rules: three existing sustained rules (gap-aware, with `limitations`) plus
-  `process.sustained_cpu_consumer` as corroborating evidence.
+- Rules: the three existing sustained rules are gap-aware and carry
+  `limitations`; add `process.sustained_cpu_consumer` when process metrics exist.
 - Critical-only notifications with per-rule cooldown, global rate limit and a
   "why no notification?" explanation.
-- CI on Windows and a longer soak.
+- Collector/API source labels on findings, CI on Windows and a longer soak.
 
 **Gate:**
 
 1. With the dashboard closed at 1 s: ≤ 1 % of one core (10-min mean) and
    ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
-   **Verified with the store: 0.103 %, 11.24 MB, zero processes over 604 s.**
-   An earlier 603.8 s store build measured 0.047 % / 11.86 MB; both pass.
+   **Verified on the final build: 0.036 % of one core, 12.40 MB, zero processes
+   over 605.9 s.**
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
-   quit completes in < 2 s. **Verified: 20/20, 343–433 ms close, 531 ms quit,
-   exit 0, no WebView2 survivors.**
+   quit completes in < 2 s. **Verified: 20/20, 402–771 ms close (avg 444),
+   615–654 ms reopen (avg 634), 533 ms quit, exit 0, no WebView2 survivors.**
 3. History survives restart; rows older than 24 h are gone within 5 min; DB
-   ≤ 25 MB/day; p95 tick < 5 ms with process sampling.
-   **Partial: restart/retention/caps verified; DB size is 52–64 MB/day, a recorded
-   miss; process sampling still absent.**
-4. A single-sample spike and a sleep/resume gap each produce no finding; tests
-   prove both. **Partial: storage records the gap; rules do not split on it yet.**
+   ≤ 25 MiB/day; p95 tick < 5 ms with process sampling.
+   **Partial: restart/retention/caps verified; storage passes at 19.22 MiB/day
+   (22.69 MiB with WAL); process sampling is still absent.**
+4. A single-sample spike, a brief burst and a sleep/resume gap each produce no
+   finding; tests prove both. **Verified in deterministic tests: gap, explicit
+   gap metadata, backward clock and interval change; physical sleep is manual.**
 5. A critical finding produces exactly one notification in 30 min; warnings never
    notify. **Not started (D5 approved).**
 6. `cargo fmt`, `clippy -D warnings`, `cargo test`, `tsc`, `vite build` all clean;
    no runtime network connection (verified, not assumed). **Local checks clean;
    no CI; network capture still open.**
-7. Every finding in the UI shows evidence, window, confidence basis and
-   limitations. **Partial: `limitations` absent.**
+7. Every finding in the UI shows evidence, window, confidence basis, limitations
+   and source. **Partial: limitations added; source labels absent.**
 
 **Not in Phase 1:** any write action, security checks, elevation, autostart, GPU
 or thermal sensors, macOS/Linux.

@@ -95,6 +95,8 @@ fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, S
                 rows: 0,
                 oldest_ms: None,
                 db_bytes: 0,
+                main_db_bytes: 0,
+                wal_bytes: 0,
                 pending: 0,
                 peak_pending: 0,
                 queue_capacity: 0,

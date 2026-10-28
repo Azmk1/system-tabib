@@ -114,6 +114,8 @@ impl Scenarios {
                 MetricSample {
                     seq: i as u64 + 1,
                     captured_at_ms: T0_MS + i as u64 * self.interval_ms,
+                    interval_ms: self.interval_ms,
+                    gap_before_ms: 0,
                     cpu: CpuMetrics {
                         total_usage_pct: cpu_pct,
                         per_core_usage_pct: vec![cpu_pct; self.cores],

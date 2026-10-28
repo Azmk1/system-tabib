@@ -7,9 +7,9 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use doctor_core::{MetricSample, fixtures::Scenarios};
+use doctor_core::{DiskMetrics, MetricSample, fixtures::Scenarios};
 use doctor_store::{Store, StoreConfig, StoreError, StoredSample, start};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 fn now_ms() -> u64 {
@@ -46,7 +46,7 @@ fn migration_and_restart_preserve_rows_and_sequence() {
 
     {
         let (mut store, open) = Store::open(&path, config()).expect("open");
-        assert_eq!(open.schema_version, 1);
+        assert_eq!(open.schema_version, 2);
         assert_eq!(open.next_seq, 1);
         let report = store
             .insert_batch(&[
@@ -61,7 +61,7 @@ fn migration_and_restart_preserve_rows_and_sequence() {
     }
 
     let (store, open) = Store::open(&path, config()).expect("reopen");
-    assert_eq!(open.schema_version, 1);
+    assert_eq!(open.schema_version, 2);
     assert_eq!(open.next_seq, 4, "restart must continue the sequence");
     let stats = store.stats().expect("stats");
     assert_eq!(stats.rows, 3);
@@ -69,6 +69,145 @@ fn migration_and_restart_preserve_rows_and_sequence() {
     assert_eq!(recent.len(), 2);
     assert_eq!(recent[0].seq, 2);
     assert_eq!(recent[1].seq, 3);
+    // The compact schema must reconstruct the full sample, including the
+    // volume metadata that is stored only once in the dimension table.
+    assert_eq!(recent[0], sample(2, now - 1_000));
+    assert_eq!(recent[1], sample(3, now));
+    assert!(stats.main_bytes <= stats.db_bytes);
+    assert!(stats.wal_bytes <= stats.db_bytes);
+}
+
+#[test]
+fn migration_from_v1_preserves_json_history() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("metrics.db");
+    let now = now_ms();
+    let original = sample(1, now - 1_000);
+    let json = serde_json::to_string(&original).expect("fixture json");
+
+    {
+        let connection = Connection::open(&path).expect("raw v1 open");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_meta (version INTEGER NOT NULL);
+                 INSERT INTO schema_meta(version) VALUES (1);
+                 CREATE TABLE metric_sample (
+                     seq INTEGER PRIMARY KEY, captured_at_ms INTEGER NOT NULL,
+                     interval_ms INTEGER NOT NULL, gap_before_ms INTEGER NOT NULL DEFAULT 0,
+                     cpu_pct REAL NOT NULL, memory_pct REAL NOT NULL,
+                     disk_pct REAL NOT NULL, detail_json TEXT NOT NULL);
+                 CREATE INDEX metric_sample_time ON metric_sample(captured_at_ms);
+                 CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                       updated_at_ms INTEGER NOT NULL);",
+            )
+            .expect("v1 schema");
+        connection
+            .execute(
+                "INSERT INTO metric_sample VALUES (?1, ?2, 1000, 0, 12.0, 40.0, 41.4, ?3)",
+                params![1, (now - 1_000) as i64, json],
+            )
+            .expect("v1 row");
+    }
+
+    let (store, open) = Store::open(&path, config()).expect("migrate");
+    assert_eq!(open.schema_version, 2);
+    assert_eq!(store.stats().expect("stats").rows, 1);
+    let recent = store.recent_samples(1).expect("recent");
+    assert_eq!(recent[0], original);
+}
+
+#[test]
+fn one_volume_row_is_shared_by_many_samples() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("metrics.db");
+    let (mut store, _) = Store::open(&path, config()).expect("open");
+    let now = now_ms();
+    let rows: Vec<StoredSample> = (1..=20)
+        .map(|seq| stored(seq, now - 20_000 + seq * 1_000))
+        .collect();
+    store.insert_batch(&rows).expect("insert");
+    let connection = Connection::open(path).expect("raw open");
+    let volumes: i64 = connection
+        .query_row("SELECT COUNT(*) FROM volume", [], |row| row.get(0))
+        .expect("volume count");
+    assert_eq!(volumes, 1);
+}
+
+#[test]
+fn volume_metadata_revisions_are_not_rewritten_by_newer_samples() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("metrics.db");
+    let (mut store, _) = Store::open(&path, config()).expect("open");
+    let now = now_ms();
+
+    let mut old = sample(1, now - 1_000);
+    old.disks[0].label = "Old label".into();
+    let mut new = sample(2, now);
+    new.disks[0].label = "New label".into();
+    store
+        .insert_batch(&[
+            StoredSample::new(old, 1_000, 0),
+            StoredSample::new(new, 1_000, 0),
+        ])
+        .expect("insert");
+
+    let recent = store.recent_samples(2).expect("recent");
+    assert_eq!(recent[0].disks[0].label, "Old label");
+    assert_eq!(recent[1].disks[0].label, "New label");
+    let connection = Connection::open(path).expect("raw open");
+    let volumes: i64 = connection
+        .query_row("SELECT COUNT(*) FROM volume", [], |row| row.get(0))
+        .expect("volume count");
+    assert_eq!(volumes, 2, "a metadata change is a new immutable revision");
+}
+
+#[test]
+fn compact_rows_stay_within_the_25_mib_daily_target() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("metrics.db");
+    let (mut store, _) = Store::open(&path, config()).expect("open");
+    let now = 1_700_000_000_000u64;
+    let rows = 8_640usize;
+    let mut batch = Vec::with_capacity(32);
+    for seq in 1..=rows {
+        let mut sample = sample(seq as u64, now + seq as u64 * 1_000);
+        sample.cpu.per_core_usage_pct = (0..12).map(|core| (core * 7 % 100) as f32).collect();
+        sample.cpu.core_count = 12;
+        let base = sample.disks[0].clone();
+        sample.disks = (0..6)
+            .map(|index| DiskMetrics {
+                label: format!("Volume {index}"),
+                mount_point: format!("{}:", (b'C' + index as u8) as char),
+                file_system: "NTFS".into(),
+                kind: "SSD".into(),
+                removable: false,
+                total_bytes: base.total_bytes,
+                free_bytes: base.free_bytes.saturating_sub(index as u64 * 1_000_000),
+                used_bytes: base.total_bytes
+                    - base.free_bytes.saturating_sub(index as u64 * 1_000_000),
+            })
+            .collect();
+        batch.push(StoredSample::new(sample, 1_000, 0));
+        if batch.len() == 32 {
+            store.insert_batch(&batch).expect("insert");
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        store.insert_batch(&batch).expect("insert tail");
+    }
+    store.checkpoint().expect("checkpoint");
+    let stats = store.stats().expect("stats");
+    let bytes_per_row = stats.main_bytes as f64 / rows as f64;
+    let daily = bytes_per_row * 86_400.0;
+    let target = 25.0 * 1024.0 * 1024.0;
+    assert!(
+        daily <= target,
+        "projected {daily:.0} B/day is above the 25 MiB target ({target:.0} B); row is {bytes_per_row:.1} B"
+    );
+    let (avg_payload, max_payload) = store.payload_size_stats().expect("payload");
+    assert!(max_payload < 512, "encoded payload is {max_payload} B");
+    assert!(avg_payload > 0);
 }
 
 #[test]
@@ -141,7 +280,7 @@ fn newer_schema_is_refused_without_touching_the_file() {
         error,
         StoreError::NewerSchema {
             found: 99,
-            supported: 1
+            supported: 2
         }
     ));
     assert!(path.exists());
@@ -310,7 +449,7 @@ fn a_storage_cap_pauses_the_writer_and_keeps_the_handle() {
     let path = dir.path().join("metrics.db");
     let config = StoreConfig {
         max_db_bytes: 64 * 1024,
-        queue_capacity: 128,
+        queue_capacity: 4_096,
         flush_interval: Duration::from_millis(20),
         ..config()
     };
@@ -318,7 +457,7 @@ fn a_storage_cap_pauses_the_writer_and_keeps_the_handle() {
     assert!(open.is_ok());
     let now = now_ms();
     let sender = handle.sender();
-    for seq in 1..=1_000 {
+    for seq in 1..=2_000 {
         sender.enqueue(sample(seq, now - 20_000 + seq), 1_000);
     }
 
@@ -341,6 +480,12 @@ fn a_reader_can_query_while_the_writer_commits() {
     let path = dir.path().join("metrics.db");
     let (mut store, _) = Store::open(&path, config()).expect("open");
     let reader_path = path.clone();
+    // Open the reader before the writer starts so the measurement is actually
+    // concurrent, not "reader setup finished after the writes were done".
+    let reader = Connection::open(&reader_path).expect("reader open");
+    reader
+        .busy_timeout(Duration::from_secs(2))
+        .expect("busy timeout");
 
     let writer = thread::spawn(move || {
         let now = now_ms();
@@ -355,12 +500,8 @@ fn a_reader_can_query_while_the_writer_commits() {
         }
     });
 
-    let reader = Connection::open(&reader_path).expect("reader open");
-    reader
-        .busy_timeout(Duration::from_secs(2))
-        .expect("busy timeout");
     let mut observed = 0;
-    for _ in 0..20 {
+    for _ in 0..250 {
         let count: i64 = reader
             .query_row("SELECT COUNT(*) FROM metric_sample", [], |row| row.get(0))
             .expect("read while writing");

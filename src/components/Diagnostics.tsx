@@ -6,7 +6,8 @@ const STATUS: Record<HealthStatus, { label: string; tone: 'ok' | 'warn' | 'crit'
   warming_up: {
     label: 'CALIBRATING',
     tone: 'warn',
-    detail: 'Collecting a baseline. Trend rules stay silent until there is enough history to judge one.',
+    detail:
+      'Not enough contiguous evidence yet. Trend rules stay silent after a gap or restart until a fresh baseline exists.',
   },
   healthy: {
     label: 'ALL SYSTEMS NOMINAL',
@@ -64,8 +65,9 @@ export function StatusPanel({ report }: { report: DiagnosticReport }) {
         </div>
       </div>
       <p className="status__foot">
-        Score = 100 − severity penalties (critical 25, warning 10). Deterministic: identical history always
-        yields an identical score.
+        Score = 100 − severity penalties (critical 25, warning 10). Evidence:{' '}
+        {report.samplesAnalyzed} contiguous samples over {(report.evidenceSpanMs / 1000).toFixed(0)}s; a
+        sampling gap resets the window. Deterministic: identical history always yields an identical score.
       </p>
     </Panel>
   );
@@ -86,8 +88,8 @@ export function FindingsPanel({ report }: { report: DiagnosticReport }) {
           </span>
           <p className="empty__title">No findings</p>
           <p className="empty__body">
-            {report.samplesAnalyzed < 3
-              ? 'Waiting for the first few samples before issuing a verdict.'
+            {report.status === 'warming_up'
+              ? 'Waiting for enough contiguous samples before issuing a verdict.'
               : `All ${report.rulesEvaluated} rules evaluated across ${report.samplesAnalyzed} samples without a sustained condition.`}
           </p>
         </div>
@@ -117,6 +119,16 @@ function FindingCard({ finding }: { finding: Finding }) {
           <EvidenceRow key={`${item.metric}-${item.threshold}`} evidence={item} />
         ))}
       </dl>
+      {finding.limitations.length > 0 ? (
+        <div className="finding__limits">
+          <span className="finding__limits-label">What this does not prove</span>
+          <ul>
+            {finding.limitations.map((limitation) => (
+              <li key={limitation}>{limitation}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="finding__tags">
         <span>confidence: {finding.confidence}</span>
         <span>{finding.directMeasurement ? 'direct measurement' : 'windowed trend'}</span>

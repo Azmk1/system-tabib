@@ -59,7 +59,9 @@ export function EnginePanel({ state }: { state: DashboardState }) {
         <Stat
           label="History"
           value={`${state.store.rows.toLocaleString()} rows`}
-          hint={`${formatBytes(state.store.dbBytes)} · ${formatDuration(state.store.retentionMs)} retained`}
+          hint={`${formatBytes(state.store.mainDbBytes)} main + ${formatBytes(
+            state.store.walBytes,
+          )} WAL · ${formatDuration(state.store.retentionMs)} retained`}
         />
         <Stat
           label="Store"

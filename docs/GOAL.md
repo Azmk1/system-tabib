@@ -43,11 +43,20 @@ sampling continuation, reopen, explicit Quit and resource measurement
 **Phase 1 store/platform increment (complete):** SQLite 24 h history, retention,
 hard caps, corruption recovery, restart recovery, store snapshot for the UI,
 `doctor-platform` extraction, 20-cycle soak and persistence measurements
-(`PROGRESS.md` §3.3). Background/foreground CPU and memory pass; **DB size misses
-the 25 MB/day target at 52–64 MB/day** and is recorded as a miss.
+(`PROGRESS.md` §3.3).
 
-Remaining Phase 1 — adaptive/gap-aware rules, process metrics, notifications, CI
-— is not authorised. D2/D5/D6 were approved after the spike review.
+**Phase 1 storage and gap-correctness increment (complete):** schema v2 stores
+raw 1 Hz history in **20,156,416 B (19.22 MiB) per 24 h** in the conservative
+six-volume fill, passing the 25 MiB target; main+WAL measured 22.69 MiB. Rule
+windows now split at gaps and report `warming_up` on insufficient contiguous
+evidence, and every finding carries explicit limitations (`PROGRESS.md` §3.4).
+Background and all six foreground runs pass the CPU budget; foreground median
+1.869 % is a recorded +0.166 pp regression from the prior 1.703 % baseline, with
+tree private memory ranges 4.5–20.5 MB higher.
+
+Remaining Phase 1 — process metrics, notifications, collector source labels, CI
+and the runtime network check — is not authorised. D2/D5/D6 were approved after the spike
+review.
 
 **Explicitly excluded:** security auditing, any write action, elevation, autostart,
 GPU/thermal sensors, macOS/Linux support, installers.
@@ -75,7 +84,8 @@ Evidence: [`PROGRESS.md`](PROGRESS.md). Documents: [`ARCHITECTURE.md`](../ARCHIT
 ## Phase 1 acceptance criteria
 
 Criterion 0 is the authorised feasibility spike; the store/platform increment
-adds 8–10 and part of 11. The rest is still gated by review.
+added 8–10, and the storage/gap increment completes 11 and part of 12. The rest
+is still gated by review.
 
 | # | Criterion | How it is checked | Status |
 |---|---|---|---|
@@ -89,9 +99,9 @@ adds 8–10 and part of 11. The rest is still gated by review.
 | 7 | Real CPU, RAM, disk and process readings match Task Manager within stated tolerance | side-by-side capture | **Partial** — process metrics absent |
 | 8 | 24 h history survives restart; chart reads from the store | restart test | **Verified** |
 | 9 | Rows older than 24 h evicted within 5 min; hard cap enforced | retention test + DB query | **Verified** — accelerated tests |
-| 10 | DB ≤ 25 MB/day and disk writes ≤ 250 MB/day at 1 s | file/IO measurement | **Failed size (52–64 MB/day); writes pass (~157 MB/day)** |
-| 11 | A single spike, a brief burst and a sleep/resume gap produce no finding | unit tests (fixtures) | **Partial** — gap is stored, rules not gap-aware |
-| 12 | Every finding shows evidence, window, source, confidence basis and limitations | UI review + snapshot test | **Partial** — limitations absent |
+| 10 | DB ≤ 25 MiB/day and logical process writes ≤ 250 MB/day at 1 s | file/IO measurement | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL per 24 h; ~112 MB/day logical writes (not physical disk writes) |
+| 11 | A single spike, a brief burst and a sleep/resume gap produce no finding | unit tests (fixtures) | **Verified in tests** — gap, backwards clock and restart-style jump reset the window; physical sleep is manual |
+| 12 | Every finding shows evidence, window, source, confidence basis and limitations | UI review + snapshot test | **Partial** — limitations added; collector/API source label still absent |
 | 13 | Only critical, high-confidence findings notify; one per rule per 30 min | notification test with injected clock | Pending |
 | 14 | Formatting, clippy, tests, typecheck and build clean on Windows CI | CI run | **Partial** — local checks clean; no CI |
 | 15 | No runtime network connection | capture while idle | **Partial** — no network code; not captured |
@@ -105,9 +115,8 @@ not evidence.
 
 ## Next approved action
 
-**Review the store/platform increment and decide the storage target.** The next
-slice can add process metrics, gap-aware rules and notifications; it must not
-start security auditing or remediation. The 25 MB/day target is missed by raw
-full-detail rows, so choose compact detail, rollups, or a reviewed larger cap
-before claiming the storage gate. Phase 3 (first write action) requires a separate
-approval before any mutation code is merged.
+**Review the storage/gap-correctness increment.** The storage gate now passes
+without changing the budget; gap-aware rules and limitations are in place. The
+next slice can add process metrics, notifications and collector source labels; it
+must not start security auditing or remediation. Phase 3 (first write action)
+requires a separate approval before any mutation code is merged.
