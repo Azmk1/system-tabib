@@ -18,7 +18,7 @@ persistence. A process pass has a **10.7 ms median** release-probe cost, but its
 **62.8 ms p95 missed the 50 ms target** because of one host outlier. Foreground
 CPU median is **1.892 %** (all three runs under 3 %), essentially the prior
 1.869 % baseline, but tree memory is **235–270 MB** versus 198–214 MB: a recorded
-memory regression, not a budget pass. Startup was 495–722 ms in three of five
+memory regression, not a budget pass. Startup was 495–754 ms in four of six
 starts, with 1,882 ms and 6,413 ms outliers against the 1.5 s target. The
 previous 742 B/row / 52–64 MB/day result is preserved as history in §3.3 and was
 not tuned away.
@@ -723,9 +723,9 @@ a candidate for collapsing or virtualising the off-screen process section.
    Defender/host scheduling during `OpenProcess` failures).
 2. Foreground tree memory regressed to 235–270 MB; CPU is unchanged. No
    foreground memory budget was changed to make this pass.
-3. **Startup target missed in two starts**: 1,882 ms and 6,413 ms versus <1.5 s;
-   495–722 ms was measured in the lifecycle and two other foreground runs. The
-   cause was not isolated; the cold 6.4 s run is a first-launch outlier.
+3. **Startup target missed in two of six starts**: 1,882 ms and 6,413 ms versus
+   <1.5 s; 495–754 ms was measured in the other four (including the final smoke).
+   The cause was not isolated; the cold 6.4 s run is a first-launch outlier.
 4. 157–158 protected processes are unreadable without elevation; they are
    explicit unavailable rows. No elevation was added.
 5. Process history is ~1 minute at 5 s and resets at gaps/restart; no 24 h
