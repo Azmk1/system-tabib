@@ -31,8 +31,8 @@ plugin 2.5.4, Balanced power plan. The app and the measuring shell ran
 Repository: `C:\Users\azmrk\Documents\GitHub\something`. Phase 0 is
 `c597a22`; the reviewed lifecycle spike is `aafd10e`; persistence/platform was
 `bb50404` + `ded46dc`; storage/gap was `9974894` + `7f7a43f`. The process
-increment is the commit containing §3.5; the report-only follow-up records its
-hash so the measured tree stays self-contained.
+increment is **`9f597e0`** (implementation and architecture record); the
+report-only follow-up records that hash so the measured tree stays self-contained.
 
 ---
 
