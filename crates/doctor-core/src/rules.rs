@@ -274,6 +274,7 @@ fn evaluate_cpu(samples: &[MetricSample], findings: &mut Vec<Finding>) {
                 CPU_HIGH_PCT,
                 ">=",
             )
+            .with_source("sysinfo 0.39 / Windows CPU time counters")
             .over_window(stats.span_ms),
             Evidence::new(
                 "CPU busy time (peak)",
@@ -282,6 +283,7 @@ fn evaluate_cpu(samples: &[MetricSample], findings: &mut Vec<Finding>) {
                 CPU_HIGH_PCT,
                 ">=",
             )
+            .with_source("sysinfo 0.39 / Windows CPU time counters")
             .with_note(format!(
                 "{} of {} samples above threshold",
                 stats.above_count, stats.sample_count
@@ -325,6 +327,7 @@ fn evaluate_memory(samples: &[MetricSample], latest: &MetricSample, findings: &m
             MEMORY_HIGH_PCT,
             ">=",
         )
+        .with_source("sysinfo 0.39 / Windows memory status")
         .over_window(stats.span_ms),
         Evidence::new(
             "RAM currently available",
@@ -333,11 +336,13 @@ fn evaluate_memory(samples: &[MetricSample], latest: &MetricSample, findings: &m
             gib(MEMORY_LOW_AVAILABLE_BYTES),
             "<",
         )
+        .with_source("sysinfo 0.39 / Windows memory status")
         .with_note(format!("of {:.1} GiB installed", gib(mem.total_bytes))),
     ];
     if mem.swap_total_bytes > 0 && mem.swap_used_bytes > 0 {
         evidence.push(
             Evidence::new("Swap in use", gib(mem.swap_used_bytes), "GiB", 0.0, ">")
+                .with_source("sysinfo 0.39 / Windows page-file counters")
                 .with_note("Paging to disk costs latency far more than RAM does"),
         );
     }
@@ -407,7 +412,8 @@ fn evaluate_disks(latest: &MetricSample, findings: &mut Vec<Finding>) {
                 free_pct
             ),
             evidence: vec![
-                Evidence::new("Free space", round1(free_pct), "%", DISK_LOW_FREE_PCT, "<"),
+                Evidence::new("Free space", round1(free_pct), "%", DISK_LOW_FREE_PCT, "<")
+                    .with_source("sysinfo 0.39 / Windows volume information"),
                 Evidence::new(
                     "Free space (absolute)",
                     gib(disk.free_bytes),
@@ -415,6 +421,7 @@ fn evaluate_disks(latest: &MetricSample, findings: &mut Vec<Finding>) {
                     gib(DISK_LOW_FREE_BYTES),
                     "<",
                 )
+                .with_source("sysinfo 0.39 / Windows volume information")
                 .with_note(format!("{} · {}", disk.file_system, disk.kind)),
             ],
             limitations: vec![

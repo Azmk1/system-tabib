@@ -60,8 +60,11 @@ Background budgets pass; foreground is marginal. Evidence: `docs/PROGRESS.md`
 
 The store/platform increment is complete: SQLite 24 h history, retention, hard
 caps, restart recovery, the `doctor-platform` extraction, a 20-cycle soak and a
-10-minute background measurement are recorded in `docs/PROGRESS.md` §3.3. Process
-expansion, notifications and the remaining rule work are still not authorised.
+10-minute background measurement are recorded in `docs/PROGRESS.md` §3.3. The
+process-investigation increment is also complete: read-only Win32 process
+collection, honest memory accounting, gap-aware process rules and the Memory
+Investigator are recorded in §3.5. Notifications, security checks and remediation
+are still not authorised.
 
 **Completed before this increment:**
 
@@ -82,31 +85,46 @@ stalls; reports carry `evidenceSpanMs` and stay `warming_up` without 15 s of
 contiguous evidence; findings carry explicit limitations. Evidence:
 `docs/PROGRESS.md` §3.4.
 
+**Process investigation increment (complete):** a native Win32 adapter enumerates
+processes every 5 s independently of the 1 s system sampler. It records PID +
+creation identity, normalized one-core/all-core CPU deltas, working set, private
+commit, status and access errors; inaccessible processes are null, never zero.
+Memory accounting uses `GlobalMemoryStatusEx` and `GetPerformanceInfo` and states
+which counters overlap. Two deterministic rules raise only investigation
+candidates: sustained one-full-core CPU and private-commit growth over a
+contiguous window. The Memory Investigator shows the top processes, a detail
+history and explicit gaps/unavailable states. Process data stays in memory, so
+the 25 MiB system-telemetry budget is untouched. Evidence: `docs/PROGRESS.md`
+§3.5.
+
 **Remaining Phase 1 (not authorised / partial):**
 
 - Adaptive 1–5 s sampling with hysteresis. Configurable intervals and gap-aware
   rule windows are done; the automatic policy is not.
-- Process metrics: total counts, top-5 CPU, top-5 memory at a 5 s cadence, in
-  memory only.
-- Rules: the three existing sustained rules are gap-aware and carry
-  `limitations`; add `process.sustained_cpu_consumer` when process metrics exist.
 - Critical-only notifications with per-rule cooldown, global rate limit and a
   "why no notification?" explanation.
-- Collector/API source labels on findings, CI on Windows and a longer soak.
+- CI on Windows, a longer process soak, and the runtime network capture.
+- Foreground tree-memory regression: 235–270 MB with the process panel versus
+  198–214 MB before it. CPU is 1.892 % median, essentially unchanged. Collapse or
+  virtualise the off-screen process section before adding a foreground memory gate.
 
 **Gate:**
 
 1. With the dashboard closed at 1 s: ≤ 1 % of one core (10-min mean) and
    ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
-   **Verified on the final build: 0.036 % of one core, 12.40 MB, zero processes
-   over 605.9 s.**
+   **Verified: storage build over 605.9 s — 0.036 % of one core, 12.40 MB, zero
+   processes. Process build over 303.3 s — 0.294 % / 13.47 MB, zero processes;
+   a full 10-minute process-build run remains to be repeated.**
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
-   quit completes in < 2 s. **Verified: 20/20, 402–771 ms close (avg 444),
-   615–654 ms reopen (avg 634), 533 ms quit, exit 0, no WebView2 survivors.**
+   quit completes in < 2 s. **Verified with process sampling: 20/20, 386–461 ms
+   close, 613–655 ms reopen, 519 ms quit, exit 0, no WebView2 survivors. Final
+   binary smoke also passed (412/632/529 ms).**
 3. History survives restart; rows older than 24 h are gone within 5 min; DB
-   ≤ 25 MiB/day; p95 tick < 5 ms with process sampling.
-   **Partial: restart/retention/caps verified; storage passes at 19.22 MiB/day
-   (22.69 MiB with WAL); process sampling is still absent.**
+   ≤ 25 MiB/day; system tick p95 < 5 ms with process sampling.
+   **Pass on storage/restart/retention: 19.22 MiB/day (22.69 MiB with WAL).**
+   The process pass is independent (10.7 ms median, 62.8 ms p95 including one
+   host outlier) and does not run on the UI thread; the prior system tick
+   666 µs avg / 1.361 ms peak remains the last direct tick measurement.
 4. A single-sample spike, a brief burst and a sleep/resume gap each produce no
    finding; tests prove both. **Verified in deterministic tests: gap, explicit
    gap metadata, backward clock and interval change; physical sleep is manual.**
@@ -116,7 +134,8 @@ contiguous evidence; findings carry explicit limitations. Evidence:
    no runtime network connection (verified, not assumed). **Local checks clean;
    no CI; network capture still open.**
 7. Every finding in the UI shows evidence, window, confidence basis, limitations
-   and source. **Partial: limitations added; source labels absent.**
+   and source. **Verified: every system and process `Evidence` row carries a
+   collector/API source; the dashboard renders it.**
 
 **Not in Phase 1:** any write action, security checks, elevation, autostart, GPU
 or thermal sensors, macOS/Linux.

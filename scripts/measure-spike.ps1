@@ -216,6 +216,17 @@ try {
         $failures.Add('could not read the sample counter through the UI')
     }
 
+    $processUi = $null
+    try {
+        $processUi = (& node (Join-Path $PSScriptRoot 'spike-cdp.mjs') --port $Port --action status 2>$null) | ConvertFrom-Json
+    } catch {
+        $processUi = $null
+    }
+    $processRows = if ($null -ne $processUi -and $null -ne $processUi.processRows) { @($processUi.processRows).Count } else { 0 }
+    if ($processRows -eq 0) {
+        $failures.Add('Memory Investigator rendered no process rows after the measurement')
+    }
+
     $webviewsDuring = $webviewsAtMeasurementEnd
     if ($background -and $webviewsDuring -ne 0) {
         $failures.Add("$webviewsDuring WebView2 process(es) present at the end of the background run")
@@ -285,6 +296,8 @@ try {
             samplesAfter = $samplesAfter
             samplesDelta = $samplesDelta
             reopenMs = $reopenMs
+            processUiRows = $processRows
+            processPanel = if ($null -ne $processUi) { [string]$processUi.processPanel } else { '' }
         }
         budget = [ordered]@{
             cpuLimitOneCorePct = $cpuLimit

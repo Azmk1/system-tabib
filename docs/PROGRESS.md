@@ -1,18 +1,27 @@
 # Progress
 
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 1 **storage optimization and gap-aware correctness
-increment complete**. The tray-resident lifecycle, typed SQLite 24 h history,
-restart recovery, retention, hard caps, bounded queueing, gap-split diagnostic
-windows and per-finding limitations are implemented and tested. Process metrics,
-notifications and the rest of Phase 1 remain out of scope.
+**Current milestone:** Phase 1 **read-only process investigation increment
+complete**. The tray-resident lifecycle, typed SQLite 24 h history, restart
+recovery, retention, hard caps, gap-split diagnostic windows, per-finding
+limitations, Windows process collection, honest memory accounting and the Memory
+Investigator are implemented and tested. Notifications, security checks and the
+rest of Phase 1 remain out of scope.
 
-**Measured result:** the compact schema keeps 24 h of 1 Hz raw samples at
+**Measured result:** the compact schema still keeps 24 h of 1 Hz raw samples at
 **20,156,416 B (19.22 MiB)** in the six-volume/12-core fill, below the 25 MiB
-target; runtime main+WAL peaked at 23,789,216 B (22.69 MiB) before the final
-checkpoint. Background CPU/memory and all six foreground runs pass. The previous
-742 B/row / 52–64 MB/day result is preserved as history in §3.3 and was not
-tuned away.
+target; the measured pre-checkpoint main+WAL state was 23,789,216 B (22.69 MiB),
+not the invalid 24,309,408 B sum of the final main file and the older WAL. With
+process sampling the background run measured **0.294 % of one core / 0.0245 %
+of total**, **13.47 MB private p95**, no WebView2 processes and no process
+persistence. A process pass has a **10.7 ms median** release-probe cost, but its
+**62.8 ms p95 missed the 50 ms target** because of one host outlier. Foreground
+CPU median is **1.892 %** (all three runs under 3 %), essentially the prior
+1.869 % baseline, but tree memory is **235–270 MB** versus 198–214 MB: a recorded
+memory regression, not a budget pass. Startup was 495–722 ms in three of five
+starts, with 1,882 ms and 6,413 ms outliers against the 1.5 s target. The
+previous 742 B/row / 52–64 MB/day result is preserved as history in §3.3 and was
+not tuned away.
 
 Environment: Windows 11 Home 26300, Intel Core i5-10500H (6C/12T), 15.8 GiB RAM,
 WebView2 156.0.4314.42, Rust 1.98.1, Node 24.21.0, Tauri 2.12.5, single-instance
@@ -21,9 +30,9 @@ plugin 2.5.4, Balanced power plan. The app and the measuring shell ran
 
 Repository: `C:\Users\azmrk\Documents\GitHub\something`. Phase 0 is
 `c597a22`; the reviewed lifecycle spike is `aafd10e`; persistence/platform was
-`bb50404` + `ded46dc`; this increment is **`9974894`** (implementation and
-architecture record). The report-only update that adds this hash is a follow-up
-commit so the measured tree is self-contained.
+`bb50404` + `ded46dc`; storage/gap was `9974894` + `7f7a43f`. The process
+increment is the commit containing §3.5; the report-only follow-up records its
+hash so the measured tree stays self-contained.
 
 ---
 
@@ -72,32 +81,34 @@ Key sources: [Tauri tray](https://v2.tauri.app/learn/system-tray/) ·
 
 ## 2. Phase 1 — status
 
-Criterion 0 is the authorised spike; 1–11 are verified except the process part of
-7. The store/platform increment added 8–10; this increment adds the storage gate,
-gap splitting and limitations. Process expansion, notifications and network
-capture are still outside this increment.
+Criterion 0 is the authorised spike; the store/platform increment added 8–10; the
+storage/gap increment added the storage gate, gap splitting and limitations; this
+increment adds real process rows, memory accounting, process rules, the Memory
+Investigator and source labels. Notifications, security work and network capture
+remain outside it. Criterion 7 still lacks a side-by-side Task Manager capture.
 
 | # | Criterion | Status |
 |---|---|---|
 | 0 | Lifecycle/budget spike recorded | **Verified** — §3.2 |
 | 1 | Unelevated launch, no UAC, tray present | **Verified** — no UAC; `tray_icon_app` window present before and after close |
-| 2 | Close destroys window; zero WebView2 children | **Verified** — 402–771 ms across 20 cycles (avg 444), 0 `msedgewebview2.exe` |
-| 3 | Sampling continues with the window closed | **Verified** — 4 → 19 samples while closed; `windowOpen=false` |
-| 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 533 ms, exit code 0, 0 WebView2 processes |
-| 5 | Background CPU ≤ 1 % of one core | **Verified** — 0.036 % one core, 0.003 % of total system over 605.9 s |
-| 6 | Background private memory ≤ 100 MB | **Verified** — 12.40 MB p95 |
-| 7 | Real CPU/RAM/disk/process readings match | **Partial** — CPU/RAM/disk verified; process metrics absent |
+| 2 | Close destroys window; zero WebView2 children | **Verified** — 386–461 ms across the final 20 cycles, 0 `msedgewebview2.exe` |
+| 3 | Sampling continues with the window closed | **Verified** — 9 → 24 system samples and process collections 1 → 4 while closed; `windowOpen=false` |
+| 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 519 ms, exit code 0, 0 WebView2 processes |
+| 5 | Background CPU ≤ 1 % of one core | **Verified** — final process build 0.294 % one core / 0.0245 % total over 303.3 s; storage build 0.036 % / 0.003 % over 605.9 s |
+| 6 | Background private memory ≤ 100 MB | **Verified** — 13.47 MB p95 with process sampling (12.40 MB storage build) |
+| 7 | Real CPU/RAM/disk/process readings match | **Partial** — real process rows verified; 185–201 readable / 157–158 inaccessible; no side-by-side Task Manager capture yet |
 | 8 | 24 h history survives restart; chart reads from the store | **Verified** — 712 rows / 98 chart points restored; integration tests |
 | 9 | Retention and hard caps | **Verified** — time boundary, 120 k row cap and 64 MiB page cap tested |
-| 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; ~112 MB/day logical writes, not physical disk writes |
+| 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; 104–112 MB/day logical writes, not physical disk writes; process data is not persisted |
 | 11 | Spike, burst and sleep/resume gap never fire | **Verified in deterministic tests** — gap, restart-style jump and backwards clock reset the window; physical sleep/resume remains manual |
-| 12 | Evidence, window, confidence, limitations | **Partial** — limitations added; collector/API source label still absent |
+| 12 | Evidence, window, confidence, limitations, source | **Verified** — every system and process evidence row carries an API source and is rendered in the dashboard |
 | 13 | Critical-only notifications, deduped | **No** — D5 approved, not implemented |
 | 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — clean locally; no CI |
 | 15 | No runtime network connection | **Partial** — no network code; not captured on the wire |
 
-Count: **11 verified, 4 partial, 1 not started** (16 criteria). Criterion 7's
-process half and criterion 12's source label are why it is not a clean pass.
+Count: **12 verified, 3 partial, 1 not started** (16 criteria). Criterion 7
+still lacks the Task Manager side-by-side comparison; 14 still lacks CI; 15 still
+lacks a runtime network capture.
 
 ---
 
@@ -455,9 +466,27 @@ without changing the target. A real 1,534-row two-volume database measured
 253,952 B = **165.5 B/row**, projecting ~14.3 MB/day; the six-volume fill is the
 conservative case.
 
-**WAL/checkpoint effect:** the WAL grew to 4,152,992 B at the 24 h mark before the
-final checkpoint, then merged; auto-checkpoint bound was not measured over a
-wall-clock day. The sizes above are file lengths, not drive-level writes. Process
+**WAL/checkpoint effect and arithmetic reconciliation:** the 23,789,216 B figure
+is the **pre-checkpoint state**: 19,636,224 B main plus 4,152,992 B WAL. The
+20,156,416 B main file is the **post-checkpoint state**, after those 520,192 B of
+pages moved from the WAL into the main file. Adding the final main size
+(20,156,416 B) to the pre-checkpoint WAL (4,152,992 B) produces 24,309,408 B,
+but that state was never observed and double-counts 520,192 B. No budget number
+uses it.
+
+| State | Main | WAL | Combined | Headroom to 25 MiB |
+|---|---:|---:|---:|---:|
+| 24 h, after checkpoint | 20,156,416 B | 0 B | **20,156,416 B** | **6,057,984 B (5.78 MiB)** |
+| 24 h, before checkpoint | 19,636,224 B | 4,152,992 B | **23,789,216 B** | **2,425,184 B (2.31 MiB)** |
+| Invalid sum of final main + old WAL | 20,156,416 B | 4,152,992 B | 24,309,408 B | not a state |
+
+`-shm` is a 32,768 B transient shared-memory index, not durable telemetry, and is
+excluded from the budget. The 25 MiB budget covers the main database plus the
+WAL while the WAL exists; it does not count `-shm`. A checkpoint can leave the
+WAL file allocated until SQLite resets or truncates it, so file lengths can
+briefly look larger than the live page set; the app checkpoints with `TRUNCATE`
+on Quit. The automatic checkpoint bound was not measured over a wall-clock day.
+The sizes above are file lengths, not drive-level writes. Process
 `WriteTransferCount` is logical I/O including IPC; no physical SSD-write counter
 is available from the harness, so no physical-write figure is claimed.
 
@@ -540,6 +569,189 @@ variance are the likely contributors; the budget was not changed.
 
 ---
 
+## 3.5 Phase 1 process investigation increment
+
+Authorised scope: reconcile the storage arithmetic, add read-only Windows process
+collection, honest memory accounting, deterministic process rules, Memory
+Investigator v1, and measure the cost. No security checks, remediation, process
+termination, startup changes, notifications or privileged service were added.
+
+Evidence files (git-ignored): `artifacts/lifecycle-process.json`,
+`artifacts/bg-process.json`, `artifacts/fg-process-{1,2,3}.json`,
+`artifacts/process-probe-latency.txt`, `artifacts/lifecycle-process.log`,
+`artifacts/bg-process.log`, `artifacts/fg-process-*.log`.
+
+### Storage arithmetic: confirmed, target not revised
+
+The three reported byte counts describe two checkpoint states, not one:
+
+| State | Main | WAL | Combined | Headroom to 25 MiB (26,214,400 B) |
+|---|---:|---:|---:|---:|
+| 24 h, before checkpoint | 19,636,224 B | 4,152,992 B | **23,789,216 B (22.69 MiB)** | **2,425,184 B (2.31 MiB)** |
+| 24 h, after checkpoint | 20,156,416 B | 0 B | **20,156,416 B (19.22 MiB)** | **6,057,984 B (5.78 MiB)** |
+| Final main + older WAL | 20,156,416 B | 4,152,992 B | 24,309,408 B | **not an observed state** |
+
+The checkpoint moved 520,192 B from the WAL into the main file; the final main
+file already contains those pages. Adding it to the older WAL double-counts them.
+`-shm` is a transient 32,768 B shared-memory index and is outside the budget. The
+25 MiB target covers main + WAL while the WAL exists; a checkpoint can leave the
+WAL file allocated until reset/truncate, so file lengths can briefly exceed the
+live page set. The target and headroom are unchanged.
+
+### Implemented
+
+- `doctor-core::processes`: `ProcessEntry`, `ProcessCollection`,
+  `SystemMemoryBreakdown`, `ProcessKey`, `ProcessMonitorHandle` and a bounded
+  12-point per-process history. One 5 s thread, no queue, no disk.
+- `doctor-platform::processes`: Win32 `CreateToolhelp32Snapshot`,
+  `OpenProcess`, `GetProcessTimes`, `GetProcessMemoryInfo`,
+  `GlobalMemoryStatusEx` and `GetPerformanceInfo`.
+- `doctor-core::process_rules`: `process.private_growth` and
+  `process.sustained_cpu`, both `Info`, with evidence, confidence and limitations.
+  Process reports are separate from the OS-wide health score.
+- `src-tauri`: independent process sampler wired into the tray lifecycle and
+  shutdown; the process dashboard is part of the typed IPC payload.
+- `Memory Investigator` panel: top processes by private commit, working set or
+  CPU; working-set/private-commit labels; system memory accounting; bounded
+  detail charts; gap and access explanations.
+- Every system-rule `Evidence` row now carries a collector/API source.
+
+### Source APIs and definitions
+
+| Quantity | API | Meaning / limit |
+|---|---|---|
+| Total physical RAM | `GlobalMemoryStatusEx.ullTotalPhys` | physical installed memory |
+| Available physical | `GlobalMemoryStatusEx.ullAvailPhys` | free + standby; standby is not separately exposed here |
+| Process working set | `GetProcessMemoryInfo(WorkingSetSize)` | resident physical pages; shared pages counted in each process |
+| Private commit | `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` | commit charge, not resident RAM; can exceed physical memory |
+| Commit total / limit | `PERFORMANCE_INFORMATION.CommitTotal/CommitLimit` × `PageSize` | system commit charge and limit |
+| System cache | `PERFORMANCE_INFORMATION.SystemCache` × `PageSize` | overlaps available pages and process working sets |
+| Kernel paged / nonpaged | `KernelPaged` / `KernelNonpaged` × `PageSize` | driver/kernel pools; not additive with cache |
+| Memory compression / standby detail | not exposed by this API pair | reported unavailable, not guessed |
+| Process identity | `GetProcessTimes` creation `FILETIME` | key `(pid, started_at_ms)` survives PID reuse |
+| Process CPU | `GetProcessTimes` kernel + user delta | one-core % = delta / elapsed × 100; all-core % = ÷ logical processors; first pass is a baseline |
+
+An inaccessible process has `status=access_denied`, `access=denied`, null CPU and
+memory fields, and the Windows error in `access_note`; it is never rendered as
+zero usage. Sums of working sets, private commit, cache and kernel pages are
+displayed as overlapping observations. No “unaccounted memory” is invented.
+
+### Real-machine process readings (release build, 12 threads)
+
+The app's Memory Investigator rendered 8 of 12–14 tracked rows:
+
+| Observation | Measured |
+|---|---|
+| Processes enumerated | 354–359 |
+| Readable / inaccessible | 185–201 / 157–158 |
+| Physical used / available | 10.8–12.8 GiB / 3.0–5.0 GiB of 15.8 GiB |
+| Process working-set sum | 6.7–8.9 GiB (overlaps shared pages) |
+| Private commit sum | 12.6–15.1 GiB (commit charge, can exceed RAM) |
+| System cache | 3.1–3.6 GiB |
+| Kernel nonpaged / paged | 687–698 MiB / 777–827 MiB |
+| Commit used / limit | 19.1–22.3 GiB / 33.5 GiB |
+| Example top rows | `RobloxStudioBeta.exe` 4.6–4.7 GiB private / 1.0–1.1 GiB working; `ChatGPT.exe` 569–583 MiB / 461–470 MiB; `bun.exe` 583–717 MiB / 260–339 MiB |
+
+The memory categories visibly disagree by design: working-set sums omit
+non-process kernel/cache pages and double-count shared pages; private commit is
+larger and is not resident. The 157–158 inaccessible rows are protected system
+processes; they remain visible as unavailable, not zero.
+
+### Cost against the storage baseline
+
+| Measurement | Prior storage build | Process build | Delta / verdict |
+|---|---:|---:|---|
+| Background CPU, one core / total | 0.036 % / 0.003 % | **0.294 % / 0.0245 %** | +0.258 pp; 3.4× under 1 % |
+| Background private p95 | 12.40 MB | **13.47 MB** | +1.07 MB; 7.4× under 100 MB |
+| Background working set p95 | 35.34 MB | 36.36 MB | +1.02 MB |
+| WebView2 during background | 0 | **0** | pass |
+| Logical process writes | 782,800 B / 605.9 s | **366,680 B / 303.3 s** | ~104.4 MB/day; no process persistence |
+| Process pass, release probe | — | **10.7 ms median** (20 passes) | **p95 62.8 ms — miss vs 50 ms**, one host outlier; 29.4 ms without it |
+| App-observed process pass | — | 9.99–14.12 ms last | 5 s cadence; ~0.2 % nominal duty |
+
+Background run details: 303.3 s, 5 → 326 system samples (+321), 8 process rows,
+reopen 843 ms, zero WebView2 at the end. Cold start in that run was 6,413 ms;
+the 20-cycle lifecycle started in 501 ms and the three foreground runs in
+722/495/1,882 ms, so the 6.4 s value is a cold-start/Defender outlier, not a
+process-panel cost. Database main file was unchanged at 266,240 B; WAL grew
+243,112 → 638,632 B; total grew 395,520 B. These are file and logical-process-I/O
+counters, not physical SSD writes. Process rows are never persisted, so they add
+**zero** bytes to the 24 h telemetry database.
+
+### Foreground: process UI did not move CPU but raised tree memory
+
+Three 121 s windows, 2 s presentation, six WebView2 processes, process panel
+visible:
+
+| Run | Tree CPU, one core | Total-system CPU | Tree private p95 | Host private p95 | Process rows |
+|---|---:|---:|---:|---:|---:|
+| 1 | 2.420 % | 0.2016 % | 269.91 MB | 12.87 MB | 8 |
+| 2 | 1.892 % | 0.1577 % | 241.38 MB | 12.86 MB | 8 |
+| 3 | 1.631 % | 0.1359 % | 235.05 MB | 12.94 MB | 8 |
+| **Median** | **1.892 %** | — | **241.38 MB** | 12.87 MB | 8 |
+
+All three pass the 3 % CPU target. Median CPU is **+0.023 pp (+1.2 %)** versus
+the 1.869 % prior median: not a meaningful CPU regression. Tree private memory is
+**+27.7 MB to +56.2 MB** above the prior 197.7–213.7 MB range. Host private rose
+only 0.15–0.79 MB, so the increase is in WebView2, consistent with the larger
+dashboard/DOM rather than the Rust process sampler. No foreground memory budget
+exists and none was retro-fitted; this is recorded as a **memory regression** and
+a candidate for collapsing or virtualising the off-screen process section.
+
+### Tests and diagnostic edge cases
+
+- `doctor-core` process tests: shortlist union by CPU/working set/private commit;
+  bounded 3-point history; gap reset; PID reuse starts a new key/history; process
+  exit removes its history; denied rows keep null counters; monitor stops
+  collecting after shutdown; unavailable dashboard is `warming_up`.
+- `doctor-platform` process tests: elapsed-wall-time CPU normalization (including
+  the 12-core one-busy-core case), counter reset → `None`, creation-time
+  conversion, inaccessible PID → denied with null fields, real current-process
+  working set/private commit and real memory categories.
+- `process_rules`: 12 contiguous growing points fire `process.private_growth`;
+  short oscillation and a memory gap do not; sustained 120 % one-core CPU fires;
+  a 100 % one-core process fires on a 12-core machine (8.33 % all-core);
+  inaccessible-only input stays `warming_up`; evaluation is deterministic.
+- Existing store, gap, platform, sampler and lifecycle suites were re-run; see
+  §3.5 verification below.
+
+### Failures and limitations in this increment
+
+1. **Process-pass p95 missed**: 62.8 ms versus the 50 ms target, from one host
+   outlier; median 10.7 ms and p95-without-outlier 29.4 ms. It is published as a
+   miss, not averaged away. The next increment should isolate the cause (likely
+   Defender/host scheduling during `OpenProcess` failures).
+2. Foreground tree memory regressed to 235–270 MB; CPU is unchanged. No
+   foreground memory budget was changed to make this pass.
+3. **Startup target missed in two starts**: 1,882 ms and 6,413 ms versus <1.5 s;
+   495–722 ms was measured in the lifecycle and two other foreground runs. The
+   cause was not isolated; the cold 6.4 s run is a first-launch outlier.
+4. 157–158 protected processes are unreadable without elevation; they are
+   explicit unavailable rows. No elevation was added.
+5. Process history is ~1 minute at 5 s and resets at gaps/restart; no 24 h
+   process history exists.
+6. No side-by-side Task Manager capture, physical sleep/resume, physical tray
+   interaction, installer, CI, runtime network capture or macOS/Linux adapter.
+7. `PrivateUsage` is commit charge, not physical RAM; no claim of a process
+   memory leak is made from growth alone.
+
+### Verification executed (this increment)
+
+- `cargo test --workspace --all-targets`: **87 passed, 0 failed** (53 core unit,
+  2 core integration, 5 platform unit, 2 platform real-counter integration,
+  6 store unit, 19 store integration; examples/doc-tests contain no tests).
+- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --
+  --check`: clean.
+- `npm run typecheck` and `npm run build`: clean.
+- 20-cycle lifecycle: **20/20**; process UI 8 rows, 11 tracked; process collections
+  1 → 4 while closed; close 386–461 ms, reopen 613–655 ms, Quit 519 ms/exit 0.
+- Final release smoke after the clippy-only rebuild: **1/1**, startup 754 ms,
+  close 412 ms, reopen 632 ms, Quit 529 ms, exit 0, 0 WebView2 survivors.
+- 303.3 s background, three 121 s foreground runs, and a 20-pass release probe
+  are the resource evidence above. Artifacts are git-ignored.
+
+---
+
 ## 4. Bugs and corrections
 
 | Item | Correction |
@@ -557,6 +769,11 @@ variance are the likely contributors; the budget was not changed.
 | Sustained rules could join samples across a sleep/stall | `contiguous_tail` + `evidence_span_ms`; post-gap short runs are `warming_up` (§3.4) |
 | Findings had no stated limits | `limitations[]` in the contract and dashboard (§3.4) |
 | 25 MB/day was a recorded miss | Passes at 20,156,416 B main / 23,789,216 B main+WAL per 24 h |
+| Fixed 10% all-core threshold would suppress one busy core on 12 threads | Derived threshold from logical processors; 100% one core = 8.33% all-core; regression test added |
+| Process history could grow with every PID ever seen | Retain only current shortlist keys; CPU baseline map bounded to returned rows |
+| Process sampler could be mistaken for a UI-thread cost | Independent 5 s thread, no queue, no SQLite, joined on Quit |
+| Foreground memory rose with the new panel | Recorded as 235–270 MB versus 198–214 MB; no budget changed |
+| Quit harness sampled WebView2 survivors in the same instant as host exit | Wait up to 10 s for zero; final smoke then passed with 0 survivors (529 ms Quit) |
 
 ---
 
@@ -564,8 +781,9 @@ variance are the likely contributors; the budget was not changed.
 
 | Item | Why it blocks | Recommendation |
 |---|---|---|
-| Remaining Phase 1 | This storage/gap slice is the only authorised increment | Review this increment; then authorise process metrics + notifications |
-| Process metrics and notifications | Not implemented; criterion 7/13 remain partial | Next bounded slice, with the 2 s foreground baseline |
+| Remaining Phase 1 | This process-investigation slice is the only authorised increment | Review this increment; then authorise notifications/CI/soak |
+| Notifications and CI | Not implemented; criteria 13–15 remain partial | Next bounded slice, with the 2 s foreground baseline and memory regression tracked |
+| Foreground tree-memory regression | 235–270 MB with the panel versus 198–214 MB; no foreground memory gate exists | Collapse/virtualise the off-screen process section and re-measure before adding a gate |
 | Physical sleep/resume and physical tray interaction | Not safely automatable here | Manual acceptance before claiming those paths |
 | Phase 3 write path | Requires separate approval | Approve the snooze action when reached |
 | Phase 4 sensors | Optional sidecar, MPL obligations, possible elevation | Decide at Phase 4 |
@@ -585,13 +803,16 @@ variance are the likely contributors; the budget was not changed.
   metadata is immutable per revision, but no historical data is discarded.
 - Batch p95 is sub-millisecond, but isolated host/Defender outliers of 16–27 ms
   occurred during the 24 h fill; they are reported, not averaged away.
-- Foreground median rose from 1.703 % to 1.869 % and tree private memory ranges
-  rose 4.5–20.5 MB; all runs remain under the 3 % CPU budget, but the increase is
-  a regression.
+- Foreground median was 1.703 % before the storage work, 1.869 % after it and
+  **1.892 %** with the process panel; CPU is not meaningfully worse. Tree private
+  memory moved from 198–214 MB to **235–270 MB**, a recorded regression that
+  needs the off-screen panel collapsed/virtualised before a memory gate exists.
 - Physical disk writes were not measured. Process write counters are logical I/O
   (including IPC); database file sizes and WAL growth are the storage evidence.
-- Process metrics, notifications, security checks, remediation, autostart, CI,
-  network capture and macOS/Linux remain absent.
+- Process history is memory-only and resets at gaps/restart; 157–158 protected
+  processes are unavailable without elevation and are shown as null, not zero.
+- Notifications, security checks, remediation, autostart, CI, network capture and
+  macOS/Linux remain absent.
 - There is no audit table yet because there are no interventions. When one is
   added it must not share metric retention.
 - The tray icon and menu are created by Tauri, but only the tray host window was

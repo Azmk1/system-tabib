@@ -54,8 +54,21 @@ Background and all six foreground runs pass the CPU budget; foreground median
 1.869 % is a recorded +0.166 pp regression from the prior 1.703 % baseline, with
 tree private memory ranges 4.5–20.5 MB higher.
 
-Remaining Phase 1 — process metrics, notifications, collector source labels, CI
-and the runtime network check — is not authorised. D2/D5/D6 were approved after the spike
+**Phase 1 process-investigation increment (complete):** a read-only native Win32
+adapter samples processes every 5 s, independently of the 1 s system sampler.
+It records PID + creation identity, one-core/all-core CPU deltas, working set,
+private commit, access status and bounded history. Memory accounting separates
+physical/available, process working sets, private commit, cache, kernel and
+commit, and explicitly refuses to add incompatible counters. Two deterministic
+rules surface sustained full-core CPU and private-commit growth as candidates,
+never as proof of a leak. Background cost is **0.294 % one core / 13.47 MB**,
+with zero process persistence; the process pass is 10.7 ms median but **62.8 ms
+p95 missed the 50 ms target** on one host outlier. Foreground median is
+**1.892 %** CPU but tree memory rose to **235–270 MB**, a recorded regression
+(`PROGRESS.md` §3.5).
+
+Remaining Phase 1 — notifications, CI and the runtime network check — is not
+authorised. D2/D5/D6 were approved after the spike
 review.
 
 **Explicitly excluded:** security auditing, any write action, elevation, autostart,
@@ -96,12 +109,12 @@ is still gated by review.
 | 4 | Quit stops sampler and store in < 2 s; no orphan process | timed quit, process check | **Verified** |
 | 5 | Background CPU ≤ 1 % of one core (10-min mean) at 1 s | `measure-spike.ps1` | **Verified** |
 | 6 | Background private memory ≤ 100 MB (p95, 10 min) | same harness | **Verified** |
-| 7 | Real CPU, RAM, disk and process readings match Task Manager within stated tolerance | side-by-side capture | **Partial** — process metrics absent |
+| 7 | Real CPU, RAM, disk and process readings match Task Manager within stated tolerance | side-by-side capture | **Partial** — real process rows verified (working set, private commit, CPU); no side-by-side Task Manager capture yet |
 | 8 | 24 h history survives restart; chart reads from the store | restart test | **Verified** |
 | 9 | Rows older than 24 h evicted within 5 min; hard cap enforced | retention test + DB query | **Verified** — accelerated tests |
 | 10 | DB ≤ 25 MiB/day and logical process writes ≤ 250 MB/day at 1 s | file/IO measurement | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL per 24 h; ~112 MB/day logical writes (not physical disk writes) |
 | 11 | A single spike, a brief burst and a sleep/resume gap produce no finding | unit tests (fixtures) | **Verified in tests** — gap, backwards clock and restart-style jump reset the window; physical sleep is manual |
-| 12 | Every finding shows evidence, window, source, confidence basis and limitations | UI review + snapshot test | **Partial** — limitations added; collector/API source label still absent |
+| 12 | Every finding shows evidence, window, source, confidence basis and limitations | UI review + snapshot test | **Verified** — every system and process evidence row has an API source; limitations are rendered |
 | 13 | Only critical, high-confidence findings notify; one per rule per 30 min | notification test with injected clock | Pending |
 | 14 | Formatting, clippy, tests, typecheck and build clean on Windows CI | CI run | **Partial** — local checks clean; no CI |
 | 15 | No runtime network connection | capture while idle | **Partial** — no network code; not captured |
@@ -115,8 +128,10 @@ not evidence.
 
 ## Next approved action
 
-**Review the storage/gap-correctness increment.** The storage gate now passes
-without changing the budget; gap-aware rules and limitations are in place. The
-next slice can add process metrics, notifications and collector source labels; it
-must not start security auditing or remediation. Phase 3 (first write action)
-requires a separate approval before any mutation code is merged.
+**Review the process-investigation increment.** The storage gate passes without
+changing the budget; process collection, honest memory accounting, gap-aware
+process rules and the Memory Investigator are in place. The next slice can add
+notifications, CI and a longer soak, and should address the recorded foreground
+tree-memory regression; it must not start security auditing or remediation.
+Phase 3 (first write action) requires a separate approval before any mutation
+code is merged.

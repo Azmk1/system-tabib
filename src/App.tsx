@@ -1,6 +1,7 @@
 import { LoadingState, OfflineState, TopBar } from './components/Chrome';
 import { EnginePanel, IntervalControl } from './components/Controls';
 import { FindingsPanel, StatusPanel } from './components/Diagnostics';
+import { ProcessPanel } from './components/Processes';
 import { CpuPanel, DiskPanel, MemoryPanel } from './components/Telemetry';
 import { useMonitor } from './hooks/useMonitor';
 import type { DashboardState } from './lib/types';
@@ -87,6 +88,10 @@ function Dashboard({ state, error, pending, onChangeInterval }: DashboardProps) 
           />
         </aside>
       </div>
+
+      <section className="process-section" aria-label="Process investigation">
+        <ProcessPanel processes={state.processes} />
+      </section>
     </main>
   );
 }

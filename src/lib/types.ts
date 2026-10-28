@@ -61,6 +61,7 @@ export interface Evidence {
   threshold: number;
   comparator: string;
   windowMs: number | null;
+  source: string;
   note: string | null;
 }
 
@@ -141,6 +142,81 @@ export interface StoreStatus {
   retentionMs: number;
 }
 
+export type ProcessStatus = 'running' | 'access_denied' | 'exited' | 'unknown';
+export type ProcessAccess = 'complete' | 'partial' | 'denied';
+
+export interface ProcessHistoryPoint {
+  capturedAtMs: number;
+  cpuOneCorePct: number | null;
+  cpuTotalPct: number | null;
+  workingSetBytes: number | null;
+  privateCommittedBytes: number | null;
+}
+
+export interface ProcessEntry {
+  pid: number;
+  startedAtMs: number;
+  name: string;
+  status: ProcessStatus;
+  access: ProcessAccess;
+  accessNote: string | null;
+  cpuOneCorePct: number | null;
+  cpuTotalPct: number | null;
+  workingSetBytes: number | null;
+  privateCommittedBytes: number | null;
+  source: string;
+  history: ProcessHistoryPoint[];
+}
+
+export interface SystemMemoryBreakdown {
+  totalPhysicalBytes: number;
+  availablePhysicalBytes: number;
+  committedBytes: number;
+  commitLimitBytes: number;
+  systemCacheBytes: number | null;
+  kernelPagedBytes: number | null;
+  kernelNonpagedBytes: number | null;
+  processWorkingSetSumBytes: number;
+  processPrivateCommittedSumBytes: number;
+  observedProcesses: number;
+  compressedBytes: number | null;
+  source: string;
+  notes: string[];
+}
+
+export interface ProcessReport {
+  generatedAtMs: number;
+  samplesAnalyzed: number;
+  evidenceSpanMs: number;
+  rulesEvaluated: number;
+  status: HealthStatus;
+  inaccessibleProcesses: number;
+  findings: Finding[];
+}
+
+export interface ProcessSamplerStats {
+  collections: number;
+  lastCollectionMicros: number;
+  avgCollectionMicros: number;
+  peakCollectionMicros: number;
+  trackedProcesses: number;
+  historyCapacity: number;
+}
+
+export interface ProcessDashboard {
+  sampledAtMs: number;
+  intervalMs: number;
+  gapBeforeMs: number;
+  processes: ProcessEntry[];
+  processCount: number;
+  observedCount: number;
+  deniedCount: number;
+  memory: SystemMemoryBreakdown | null;
+  report: ProcessReport;
+  stats: ProcessSamplerStats;
+  error: string | null;
+}
+
 export interface DashboardState {
   config: MonitorConfig;
   platform: PlatformInfo;
@@ -151,4 +227,5 @@ export interface DashboardState {
   uptimeMs: number;
   engine: EngineInfo;
   store: StoreStatus;
+  processes: ProcessDashboard;
 }

@@ -34,6 +34,10 @@ const EXPRESSIONS = {
     cores: document.querySelectorAll('.cores__bar').length,
     quitButton: !!document.querySelector('.topbar__quit'),
     engine: (document.querySelector('.panel--engine')?.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+    processRows: Array.from(document.querySelectorAll('.process-table tbody tr')).map((row) =>
+      Array.from(row.querySelectorAll('td')).map((cell) => (cell.innerText ?? '').replace(/\\s+/g, ' ').trim())
+    ),
+    processPanel: (document.querySelector('.panel--processes')?.innerText ?? '').replace(/\\s+/g, ' ').trim().slice(0, 2400),
     sparklinePoints: Array.from(document.querySelectorAll('.sparkline__line')).map((path) => (path.getAttribute('d')?.match(/[ML]/g) ?? []).length),
     scrollHeight: document.documentElement.scrollHeight,
     viewport: [window.innerWidth, window.innerHeight]

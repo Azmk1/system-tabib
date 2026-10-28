@@ -7,18 +7,19 @@ No accounts. No cloud. No telemetry. No AI. No network code.
 
 ## Status
 
-**Phase 0 — approved with revisions. Phase 1 storage/gap increment — complete.**
+**Phase 0 — approved with revisions. Phase 1 process-investigation increment — complete.**
 The design covers the tray-resident monitor, 24-hour local history,
 evidence-based diagnosis, security posture, and a consent-gated remediation
 pipeline. See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SAFETY.md`](SAFETY.md),
 [`ROADMAP.md`](ROADMAP.md) and [`docs/GOAL.md`](docs/GOAL.md).
 
 A working **prototype** is in this repository: Tauri 2 shell, real CPU/memory/disk
-readings, a bounded SQLite 24-hour history, three conservative gap-aware rules,
-and a tray-resident lifecycle. Closing the dashboard destroys its WebView2
-processes and keeps sampling; Quit stops it and flushes the store. The typed
-schema keeps **86,400 raw 1 Hz samples in 19.22 MiB/day**, inside the 25 MiB
-target. Process metrics, notifications, security checks and remediation remain
+readings, a bounded SQLite 24-hour history, conservative gap-aware rules, a
+read-only process investigator, and a tray-resident lifecycle. Closing the
+dashboard destroys its WebView2 processes and keeps sampling; Quit stops it and
+flushes the store. The typed schema keeps **86,400 raw 1 Hz samples in 19.22
+MiB/day**, inside the 25 MiB target. Process data is memory-only and does not
+consume that budget. Notifications, security checks and remediation remain
 absent. `docs/PROGRESS.md` §2–3 tracks the evidence.
 
 ## What works today
@@ -35,13 +36,22 @@ absent. `docs/PROGRESS.md` §2–3 tracks the evidence.
   limitations and a health score. Windows split at sampling gaps, backwards
   clocks and stalls; too little contiguous evidence reports `warming_up`, not
   healthy, and a single spike cannot produce a finding.
-- Measured background cost with persistence: 0.036 % of one core, 12.40 MB
-  private, zero WebView2 processes; foreground median 1.869 % with 2 s UI.
+- **Memory Investigator (read-only):** native Win32 process enumeration every
+  5 s, independent of the 1 s system sampler. Working set and private commit are
+  labelled as different counters; inaccessible processes are null, never zero;
+  system cache, kernel, commit, standby and compression limits are explained.
+  Two bounded rules surface a process with sustained full-core CPU or growing
+  private commit as a candidate for investigation, not a leak diagnosis.
+- Measured background cost with persistence and process sampling: 0.294 % of one
+  core, 13.47 MB private p95, zero WebView2 processes; process pass 10.7 ms
+  median, but 62.8 ms p95 missed the 50 ms target because of one host outlier.
+  Foreground median 1.892 % with 2 s UI; tree memory rose to 235–270 MB and is
+  recorded as a regression, not hidden.
 - Store latency 356–361 µs p50 / 468–598 µs p95 per 32-row batch; queue 64,
   zero dropped in the instrumented run; raw history 233.29 B/row.
 
-Still missing: process metrics, notifications, collector source labels, security
-checks and any remediation.
+Still missing: notifications, security checks and any remediation. Process
+investigation is read-only; it never terminates or limits a process.
 
 ## What it will do
 
@@ -129,7 +139,7 @@ scripts/                  build, inspection and measurement tooling
 | Write I/O | ~111.6 MB/day logical process writes | IPC + SQLite; not a disk budget |
 | WebView2 processes | **0** | 6 |
 | Store flush | 356–361 µs p50 / 468–598 µs p95 (32 rows) | 2.741 ms avg / 3.296 ms peak |
-| DB growth | 233.29 B/row → **19.22 MiB / 24 h** (main); 22.69 MiB with WAL | — |
+| DB growth | 233.29 B/row → **19.22 MiB / 24 h** after checkpoint; 22.69 MiB in the measured pre-checkpoint main+WAL state | — |
 | Close → WebView2 gone | 402–771 ms (avg 444) | — |
 | Reopen | 615–654 ms (avg 634) | — |
 | Explicit Quit | 533 ms, exit 0 | — |
@@ -139,9 +149,11 @@ Background measured over 605.9 s on the final binary; foreground over six 121 s
 runs at a 1 s sample interval on an i5-10500H, Balanced power plan. All foreground
 runs pass the 3 % budget, but the median is **+0.166 pp above the prior 1.703 %**
 2 s baseline and tree private memory ranges rose 4.5–20.5 MB; that regression is
-published, not averaged away. The 24 h figure is a three-run synthetic fill with 12 cores and six
-volumes, byte-identical each time; a 1,534-row real two-volume database projected
-~14.3 MB/day. See [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.4 for the full
+published, not averaged away. The 24 h figure is a three-run synthetic fill with 12 cores and six volumes,
+byte-identical each time; a 1,534-row real two-volume database projected
+~14.3 MB/day. The 22.69 MiB number is the pre-checkpoint 19,636,224 B main plus
+4,152,992 B WAL; the post-checkpoint 20,156,416 B main already contains those
+pages, so the two states must not be added together. See [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.4 for the full
 evidence. Budgets and methods: [`ARCHITECTURE.md`](ARCHITECTURE.md) §13.
 
 ## Licence

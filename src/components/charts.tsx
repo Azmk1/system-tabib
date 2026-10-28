@@ -136,6 +136,78 @@ export function Sparkline({ points, tone, label }: SparklineProps) {
   );
 }
 
+/**
+ * Small value series with a local min/max range. Used for process memory, where
+ * a fixed 0–100 scale would flatten every realistic history into one line.
+ */
+export function ValueSparkline({
+  points,
+  tone,
+  label,
+}: {
+  points: number[];
+  tone: Tone;
+  label: string;
+}) {
+  const gradientId = useId();
+  const width = 260;
+  const height = 58;
+  const pad = 3;
+  if (points.length < 2) {
+    return <div className="sparkline sparkline--empty" aria-hidden="true" />;
+  }
+
+  let min = Math.min(...points);
+  let max = Math.max(...points);
+  if (max - min < 0.01) {
+    min -= 1;
+    max += 1;
+  } else {
+    const padding = (max - min) * 0.08;
+    min -= padding;
+    max += padding;
+  }
+  const innerWidth = width - pad * 2;
+  const innerHeight = height - pad * 2;
+  const step = innerWidth / (points.length - 1);
+  const coords = points.map((value, index) => ({
+    x: pad + index * step,
+    y: pad + innerHeight - ((value - min) / (max - min)) * innerHeight,
+  }));
+  const line = coords
+    .map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x.toFixed(2)} ${point.y.toFixed(2)}`)
+    .join(' ');
+  const lastX = (pad + (points.length - 1) * step).toFixed(2);
+  const area = `${line} L${lastX} ${height} L${pad} ${height} Z`;
+
+  return (
+    <svg
+      className={`sparkline sparkline--${tone}`}
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={label}
+    >
+      <defs>
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.32" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill={`url(#${gradientId})`} stroke="none" />
+      <path
+        d={line}
+        className="sparkline__line"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        vectorEffect="non-scaling-stroke"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 /** Caps the rendered columns: a 128-core machine should not cost 128 DOM nodes. */
 const MAX_CORE_COLUMNS = 32;
 

@@ -191,14 +191,17 @@ core; the shell knows both.** No cycles, no `cfg(windows)` in core.
 ```text
 crates/
 ├── doctor-core/              pure domain: no OS, DB, Tauri, clock or I/O
-│   ├── metrics.rs            MetricSample, ProcessSample, HistoryPoint
+│   ├── metrics.rs            MetricSample, HistoryPoint
+│   ├── processes.rs          ProcessEntry/Collection, bounded process monitor
+│   ├── process_rules.rs      deterministic process investigation rules
 │   ├── diagnosis.rs          Finding, Evidence, Confidence, Report
-│   ├── rules/                window primitives + one module per rule family
+│   ├── rules.rs              window primitives + OS-wide rule family
 │   ├── policy.rs             risk classes, grants, consent decisions (pure)
 │   ├── actions.rs            action descriptors, plans, precondition checks (pure)
 │   └── config.rs             clamped settings and defaults
 ├── doctor-platform/          inbound adapters: OS → typed snapshots
-│   ├── windows/              sysinfo bridge, process table, PDH, registry, COM
+│   ├── collector.rs          sysinfo system-metrics bridge
+│   ├── processes.rs          Win32 process table, CPU deltas, memory accounting
 │   ├── macos/                (Phase 5)
 │   └── linux/                (Phase 5)
 ├── doctor-store/             outbound adapter: SQLite
@@ -211,12 +214,14 @@ crates/
 src/                          React 19 + TypeScript dashboard (stateless view)
 ```
 
-Phase 1 has created `doctor-platform` and `doctor-store`, moved the collector out
-of core, and leaves `doctor-actions` / `doctor-elevate` uncreated. Core exposes
-one small `Collector` trait because the dependency direction requires it
-(`doctor-platform` implements it with `SysCollector`); the store is a concrete
-type and never reaches into core's rules. No generic platform trait exists yet —
-the `cfg`-selected facade is enough until a second real platform lands.
+Phase 1 has created `doctor-platform` and `doctor-store`, moved the system
+collector out of core, and leaves `doctor-actions` / `doctor-elevate`
+uncreated. Core exposes two narrow inbound traits: `Collector` for system
+samples and `ProcessCollector` for the independent process pass;
+`doctor-platform` implements them with `SysCollector` and
+`WindowsProcessCollector`. The store is a concrete type and never reaches into
+core's rules. No generic platform trait exists yet — the `cfg`-selected facade is
+enough until a second real platform lands.
 
 Internal core modules (rules, policy, actions) are modules, not crates, because
 they share types and change together. Crates are split only where the dependency
@@ -258,24 +263,57 @@ Rules:
 - Per-core and per-disk arrays are included only for the newest sample in the
   dashboard payload; history carries `HistoryPoint` (three percentages).
 
-### 4.2 `ProcessSnapshot` — separate from the sample
+### 4.2 `ProcessCollection` — separate from the system sample
 
-Process enumeration is the expensive part of a tick (thousands of processes), so
-it runs on its own slower cadence and never inflates the metric contract.
+Process enumeration is the expensive part of a tick (hundreds of processes on a
+developed desktop), so it runs on its own 5 s cadence and never inflates the 1 s
+metric contract or the 24 h store.
 
 ```text
-ProcessSnapshot {
-  captured_at_ms, total_processes, total_threads, top_cpu: [≤ 5],
-  top_memory: [≤ 5], source: "sysinfo"
+ProcessCollection {
+  captured_at_ms, process_count, observed_count, denied_count,
+  memory: SystemMemoryBreakdown?, error?, processes: [ProcessEntry ≤ 512]
 }
-ProcessSample { pid, name, exe_path?, cpu_pct, memory_bytes, user?, is_elevated? }
+ProcessEntry {
+  pid, started_at_ms,                 // creation time; PID alone is not identity
+  name, status (running|access_denied|exited|unknown),
+  access (complete|partial|denied), access_note?,
+  cpu_one_core_pct?, cpu_total_pct?,  // normalized deltas; null, never zero, when unreadable
+  working_set_bytes?, private_committed_bytes?,
+  source, history: [ProcessHistoryPoint ≤ 12]
+}
+ProcessDashboard { sampled_at_ms, interval_ms, gap_before_ms, processes[], counts,
+                   memory?, report: ProcessReport, stats, error? }
 ```
 
-Process CPU is a delta since the previous process refresh, so the first snapshot
-after start is discarded rather than reported as a spike. Process data is
-**corroboration, not proof**. A rule may say "process X accounted for 62 % of CPU
-during the window"; it may not say "process X caused the slowdown". Snapshots are
-kept in memory; Phase 1 does not persist them.
+`captured_at_ms` is wall clock for display; the CPU denominator is the elapsed
+wall time between passes, and a backwards counter or non-positive interval yields
+`null` rather than a spike. The first pass has no CPU baseline. `cpu_one_core_pct`
+is `Δ(kernel+user) / elapsed × 100`; `cpu_total_pct` divides that by the logical
+processor count. Values above 100% of one core are valid.
+
+Windows terminology is deliberate. `working_set_bytes` is
+`PROCESS_MEMORY_COUNTERS_EX.WorkingSetSize` — resident physical pages.
+`private_committed_bytes` is `PrivateUsage` — commit charge, not resident RAM, so
+it can exceed physical memory and must not be labelled “private RAM”. A full
+`OpenProcess` handle is tried first; `PROCESS_QUERY_LIMITED_INFORMATION` is the
+fallback. If neither opens, the row is `access_denied` with null counters, never
+zero usage. Optional paths, hashes and signatures are not polled.
+
+`SystemMemoryBreakdown` combines `GlobalMemoryStatusEx` (total/available physical)
+and `GetPerformanceInfo` (commit, system cache, kernel paged/nonpaged). Process
+working-set sums double-count shared pages; private commit is commit charge;
+system cache and kernel pages overlap both. The dashboard says the counters are
+**not additive** and does not invent an “unaccounted” remainder. Available
+physical already includes standby pages; these APIs do not expose standby or
+memory compression separately, so both are reported as unavailable rather than
+guessed.
+
+Process data is **corroboration, not proof**. A rule may say “process X grew its
+private commit by 40 MiB over 45 s”; it may not say “process X is leaking” or
+“process X caused the slowdown”. Snapshots and the short history stay in memory;
+Phase 1 does not persist them, so they do not consume the 25 MiB telemetry
+budget.
 
 ### 4.3 `DiagnosticReport` — what the engine says
 
@@ -288,7 +326,7 @@ DiagnosticReport {
 Finding {
   rule_id, severity (info|warning|critical), confidence (low|medium|high),
   title, summary,
-  evidence: [Evidence],          // each with metric, observed, unit, threshold, comparator, window_ms, note
+  evidence: [Evidence],          // each with metric, observed, unit, threshold, comparator, window_ms, source, note
   limitations: [string],         // what this finding does NOT prove
   recommendation, direct_measurement: bool,
   notify: bool                   // policy hint; the dispatcher still applies cooldown
@@ -465,11 +503,16 @@ it sampling at 1 s?").
 **Measured storage (2026-10-27, schema v2):** a 24 h fill at 1 Hz with 12 logical
 cores and six volumes is **20,156,416 B (19.22 MiB)** after checkpoint —
 **233.29 B/row** — against the **25 MiB/day** target. The encoded payload is
-141 B/row; table pages are 216.18 B/row and the time index 16.83 B/row. WAL at
-the 24 h mark (before the final checkpoint) was 4,152,992 B, so main+WAL peaked
-at 23,789,216 B (22.69 MiB). Three independent fills produced byte-identical
-files. A real 1,534-row, two-volume database measured 165.5 B/row (~14.3 MB/day);
-the six-volume fill is the conservative case.
+141 B/row; table pages are 216.18 B/row and the time index 16.83 B/row. The
+pre-checkpoint 24 h state was 19,636,224 B main plus 4,152,992 B WAL = 23,789,216
+B (22.69 MiB); after checkpoint the main file is 20,156,416 B and the WAL is 0.
+Those two states must not be added: the final main file already contains the
+520,192 B of pages the checkpoint moved out of the WAL, and the invalid
+24,309,408 B sum has 1.82 MiB headroom but describes no observed state. Real
+headroom is **2.31 MiB pre-checkpoint** and **5.78 MiB post-checkpoint**. Three
+independent fills produced byte-identical files. A real 1,534-row, two-volume
+database measured 165.5 B/row (~14.3 MB/day); the six-volume fill is the
+conservative case. `-shm` is a transient index and is excluded from the budget.
 
 The v1 shape stored the whole sample as JSON (606 B average) and cost
 **742 B/row / 52–64 MB/day**; the profiling evidence and per-field split are in
@@ -742,6 +785,7 @@ equivalent** and **share of total system capacity**.
 | Store flush | wall time of one 15 s batch | < 20 ms | traced + test |
 | DB size | file + WAL | < 25 MB/day, cap 120 k rows | retention test + query |
 | Sampling overhead | tick p50/p95/p99, duty cycle, wakeups/min | p95 < 5 ms; duty < 1 % of one core | `SamplerStats` + bench |
+| Process pass | wall time of one 5 s Win32 enumeration + memory read | p95 < 50 ms; ≤ 1 % duty; no UI-thread work | `ProcessSamplerStats` + release probe |
 | Startup to tray | process start → tray ready | < 1.5 s, 10× | timestamped log |
 | Quit | command → process exit | < 2 s | lifecycle test |
 | Render cost | incremental CPU with window open | < 3 % one core | foreground run |
@@ -773,6 +817,19 @@ instrumented lifecycle run. History is **233.29 B/row → 19.22 MiB per 24 h**
 (22.69 MiB with WAL), inside the 25 MiB target. Logical process writes were
 782,800 B over 605.9 s (~111.6 MB/day); these are process I/O counters, not a
 physical SSD-write measurement.
+
+**Process investigation measurement (2026-10-27, process build):** background over
+303.3 s with the process sampler running: **0.294 % of one core / 0.0245 % of
+total**, **13.47 MB private p95**, 0 WebView2, 321 new system samples, 8 process
+rows rendered. That is **+0.258 pp** one-core versus the storage baseline, still
+3.4× under the 1 % budget. A release probe measured a **10.7 ms median process
+pass** over 20 passes, but **p95 62.8 ms missed the 50 ms process-pass target**
+because of one host outlier (29.4 ms without it). Foreground over three 121 s runs: **1.892 % median** one core (1.631–2.420 %),
+all under 3 %, versus the **1.869 %** prior median; host private 12.86–12.94 MB.
+Tree private was **235.1–269.9 MB** versus 197.7–213.7 MB: foreground CPU did not
+meaningfully regress, but the larger panel is a **recorded tree-memory regression**
+and needs a follow-up (collapse/virtualise the off-screen process section) before
+memory becomes a foreground gate.
 
 ---
 
@@ -859,7 +916,7 @@ process (§2) and moving the `sysinfo` collector out of `doctor-core` into
 
 ---
 
-## 17. Phase 1 scope (lifecycle, storage and gap correctness done; remainder awaiting authorisation)
+## 17. Phase 1 scope (lifecycle, storage, gaps and process investigation done; remainder awaiting authorisation)
 
 Status:
 
@@ -870,13 +927,15 @@ Status:
    requested interval and explicit gap. There is still no adaptive policy.
 3. **SQLite 24 h history — done.** Typed schema v2, retention, restart recovery,
    hard caps, corruption recovery and a chart fed by the writer snapshot.
-4. **Process metrics — not started.** Top CPU/memory at a 5 s cadence.
-5. **Rules — done for the current three.** Sustained windows split at gaps,
-   findings carry `limitations`, and insufficient contiguous evidence reports
-   `warming_up`; process corroboration remains with the process work.
+4. **Process investigation — done.** Top CPU/memory, working set, private commit,
+   access state and a bounded history at a separate 5 s cadence (§17.5).
+5. **Rules — done for the current five.** Three OS-wide rules and two process
+   rules split windows at gaps, carry `limitations` and sources, and report
+   `warming_up` instead of healthy on insufficient evidence. No root-cause claim.
 6. **Notifications — not started.** D5 policy approved; no delivery code.
-7. **Measured background budgets — done** for the final storage build (§17.4).
-8. **Tests and CI — partial.** All local checks and a 20-cycle soak pass; no CI.
+7. **Measured background budgets — done** for the process build (§17.5).
+8. **Tests and CI — partial.** All local checks, 87 tests and a 20-cycle soak
+   pass; no CI. Foreground tree memory regressed (below).
 
 Explicitly **not** in Phase 1: security auditing, any write action, elevation,
 autostart, GPU/thermal sensors, macOS/Linux.
@@ -890,17 +949,19 @@ Each step ends with a measurement or a test, not a demo.
    restart, corruption recovery, hard caps (§17.3).
 3. **Platform crate** — **done.** The collector moved, contract tests run against
    real counters.
-4. **Process metrics** — next, 5 s cadence; measure tick p95 with enumeration.
-5. **Rules** — current three are gap-aware with `limitations`; add process
-   corroboration when process metrics exist.
-6. **Notifications** — policy with an injected clock; verify Windows delivery.
+4. **Process investigation** — **done.** 5 s independent sampler; measured
+   process-pass cost and background delta in §17.5.
+5. **Rules** — **done for the current five.** Process growth and sustained CPU
+   are separate `Info` candidates with sources and limitations.
+6. **Notifications** — next; policy with an injected clock; verify Windows
+   delivery.
 7. **Dashboard** — process panel, tray controls, source labels and full evidence
-   (history and limitations are wired).
-8. **Evidence of cost** — Windows CI and longer soak; publish numbers.
+   are wired. Foreground tree memory is the open regression.
+8. **Evidence of cost** — Windows CI, longer soak and a memory follow-up.
 
-The remaining risk is no longer the tray, the store boundary or the storage
-target. It is whether process enumeration and notifications fit inside the
-measured headroom, and whether the foreground regression is explained.
+The remaining risk is no longer the tray, the store boundary, the storage target
+or the process CPU cost. It is the **foreground tree-memory regression** from
+235–270 MB versus 198–214 MB, plus notifications and CI. CPU headroom is intact.
 
 ### 17.2 Spike result (verified)
 
@@ -947,7 +1008,8 @@ chart bucketing. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.3.
 | Measurement | Result |
 |---|---|
 | 24 h fill, 1 Hz, 12 cores, six volumes | **20,156,416 B / 86,400 rows** (233.29 B/row), byte-identical over three fills |
-| Main + WAL at 24 h | 19,636,224 + 4,152,992 = **23,789,216 B (22.69 MiB)** |
+| Pre-checkpoint main + WAL at 24 h | 19,636,224 + 4,152,992 = **23,789,216 B (22.69 MiB)** |
+| Post-checkpoint main | **20,156,416 B**, WAL 0 |
 | Payload | 141 B/row; table pages 216.18 B/row; index 16.83 B/row |
 | 20-cycle lifecycle | **20/20**; close 402–771 ms (avg 444); reopen 615–654 ms (avg 634); Quit 533 ms, exit 0 |
 | Background, 605.9 s | **0.036 % one core / 0.003 % total**; 12.40 MB private p95; 0 WebView2; 4 → 626 samples; reopen 647 ms |
@@ -961,3 +1023,25 @@ all 624 rows. The foreground median is **+0.166 pp above the prior 2 s baseline*
 and tree private memory ranges are **4.5–20.5 MB higher**; all runs remain under
 the 3 % CPU budget, but both increases are published. Full evidence:
 [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.4.
+
+### 17.5 Process investigation result (verified)
+
+| Measurement | Result |
+|---|---|
+| Process adapter | native Win32; 5 s independent cadence; 512-row/12-point bounds |
+| Real process rows | 354–359 enumerated, 185–201 readable, 157–158 protected; 8 shown / 12–14 tracked |
+| Process pass (release probe, 20 passes) | **10.7 ms median**; **p95 62.8 ms — miss vs 50 ms**, one host outlier; 29.4 ms without it |
+| App-observed pass | 9.99–14.12 ms last; no UI-thread collection |
+| Background, 303.3 s | **0.294 % one core / 0.0245 % total**; **13.47 MB private p95**; 0 WebView2; 321 new system samples |
+| Background delta vs storage baseline | +0.258 pp CPU, +1.07 MB private; 3.4× under the 1 % CPU budget |
+| Foreground, three 121 s runs | **1.892 % median** (1.631–2.420 %), all under 3 %; host private 12.86–12.94 MB |
+| Foreground tree memory | **235–270 MB** versus 198–214 MB prior: recorded regression, no budget rewritten |
+| Storage effect | process data is memory-only; main file unchanged, WAL growth was system telemetry only |
+| Tests | **87 passed, 0 failed**; clippy/fmt/typecheck/build clean |
+| Lifecycle | 20/20; process rows 8, collections 1 → 4 while closed; Quit 519 ms/exit 0 |
+
+The CPU budget is met with room. The process-pass p95 target is a **recorded miss**
+(62.8 ms versus 50 ms) driven by one host outlier; it did not move average
+background CPU, but it is not averaged away. The other open question is
+**foreground tree memory**; the next increment should collapse or virtualise the
+off-screen panel and re-measure before a foreground memory gate is added. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.5.

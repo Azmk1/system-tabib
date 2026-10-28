@@ -60,6 +60,8 @@ pub struct Evidence {
     pub comparator: String,
     /// How much history the observation summarizes, when it is a window stat.
     pub window_ms: Option<u64>,
+    /// Collector/API that produced the observation, so provenance is explicit.
+    pub source: String,
     /// Free-form context that does not fit a number ("712 of 900 samples").
     pub note: Option<String>,
 }
@@ -79,8 +81,15 @@ impl Evidence {
             threshold,
             comparator: comparator.into(),
             window_ms: None,
+            source: "unspecified".into(),
             note: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = source.into();
+        self
     }
 
     #[must_use]
@@ -143,6 +152,35 @@ pub struct DiagnosticReport {
     pub health_score: u8,
     pub status: HealthStatus,
     pub findings: Vec<Finding>,
+}
+
+/// Process findings are deliberately separate from the OS-wide health score: a
+/// process using resources is a lead to investigate, not a machine-health
+/// verdict. The report still carries evidence, confidence and limitations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessReport {
+    pub generated_at_ms: u64,
+    pub samples_analyzed: usize,
+    pub evidence_span_ms: u64,
+    pub rules_evaluated: usize,
+    pub status: HealthStatus,
+    pub inaccessible_processes: usize,
+    pub findings: Vec<Finding>,
+}
+
+impl ProcessReport {
+    pub fn warming_up(generated_at_ms: u64) -> Self {
+        Self {
+            generated_at_ms,
+            samples_analyzed: 0,
+            evidence_span_ms: 0,
+            rules_evaluated: 0,
+            status: HealthStatus::WarmingUp,
+            inaccessible_processes: 0,
+            findings: Vec::new(),
+        }
+    }
 }
 
 impl DiagnosticReport {

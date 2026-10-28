@@ -749,9 +749,14 @@ logical process I/O and database file sizes, not drive-level writes.
 
 **Consequences.** Three independent 24 h fills produced byte-identical
 **20,156,416 B / 86,400 rows (233.29 B/row)** files: 141 B/row of encoded
-payload, 216.18 B/row of table pages and 16.83 B/row of time index. Main+WAL at
-the 24 h mark was 23,789,216 B (22.69 MiB), passing the 25 MiB target with
-2.31 MiB headroom. A real two-volume database measured 165.5 B/row (~14.3 MB/day).
+payload, 216.18 B/row of table pages and 16.83 B/row of time index. The
+pre-checkpoint 24 h state was 19,636,224 B main + 4,152,992 B WAL = 23,789,216 B
+(22.69 MiB), passing the 25 MiB target with 2.31 MiB headroom. After checkpoint
+the main file is 20,156,416 B and WAL 0, with 5.78 MiB headroom. The final main
+file already contains the 520,192 B the checkpoint moved, so 20,156,416 +
+4,152,992 = 24,309,408 B is an invalid double-count, not a third state. `-shm` is
+a transient 32,768 B index and is excluded. A real two-volume database measured
+165.5 B/row (~14.3 MB/day).
 The cost is per-core storage at 0.01 % resolution rather than raw `f32` bits, and
 volume metadata is interpreted per revision. The v1→v2 migration took 0.389 s on
 a copy of the real 624-row database and restored every row.
@@ -761,4 +766,64 @@ explicit gap metadata with adjacent timestamps, a backwards clock, an interval
 change, a short post-gap run and a direct disk finding across a gap. The
 foreground median rose from 1.703 % to 1.869 %, and tree private memory ranges
 rose 4.5–20.5 MB; all six runs remain under the 3 % CPU budget, but the increase
-is recorded as a regression. Physical sleep/resume and the collector source label remain open.
+is recorded as a regression. Physical sleep/resume remained open at that point;
+the collector source label was closed by ADR-041.
+
+---
+
+## ADR-041 — Read-only Windows process investigation, native Win32, 5 s and memory-only
+
+**Context.** The product must explain unexplained idle RAM use without becoming a
+heavier monitor. `sysinfo` is adequate for system totals but does not expose the
+Windows distinction between resident working set and private commit, nor a
+creation-time identity strong enough to distinguish PID reuse. Process
+enumeration is also much more expensive than a 1 s system tick. The increment is
+read-only: no termination, limiting, startup changes or remediation.
+
+**Decision.**
+
+- Add `ProcessCollector` to `doctor-core` and implement it with a Windows adapter
+  using `CreateToolhelp32Snapshot`, `OpenProcess`, `GetProcessTimes` and
+  `GetProcessMemoryInfo`. Do not use WMI on the sampling path.
+- Key a process by `(pid, creation_time)`; use `working_set_bytes` for resident
+  physical memory and `private_committed_bytes` (`PrivateUsage`) for commit
+  charge. Never call the latter “private RAM”.
+- Sample independently every 5 s, not on the 1 s system cadence. A first pass is
+  a CPU baseline; a counter reset or non-positive interval yields `null`.
+  Normalize one-core CPU from `(kernel + user)` deltas over wall time, then divide
+  by logical processors for the all-core share. Derive the sustained-CPU
+  all-core threshold from the logical-core count; a fixed 10 % would suppress a
+  single busy core on a 12-thread machine.
+- Open with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ`, fall back to
+  `PROCESS_QUERY_LIMITED_INFORMATION`, and represent failure as
+  `access_denied` with null counters. Never report inaccessible memory as zero.
+- Bound one collection to 512 rows, the CPU baseline map to those rows, the
+  shortlist to the union of three top-N rankings, and each history to 12 points
+  (about one minute). Keep it in memory only; process data does not touch SQLite.
+- Use `GlobalMemoryStatusEx` for total/available physical memory and
+  `GetPerformanceInfo` for commit, system cache and kernel paged/nonpaged. State
+  that process working-set sums, private commit, cache and kernel pages overlap
+  and are not additive. Do not create an “unaccounted” category. Standby and
+  compression are unavailable from this API pair and are labelled unavailable.
+- Keep process rules separate from OS-wide rules. `process.private_growth` and
+  `process.sustained_cpu` are `Info` findings with evidence, confidence and
+  limitations; a growing process is a candidate, not a leak, and CPU use is not
+  a fault.
+- Do not retrieve paths, hashes or signatures on every pass. No persistence, no
+  queue, no UI-thread collection.
+
+**Rejected:** treating a growing process as a leak; fixed all-core thresholds;
+using `sysinfo` for memory semantics it does not expose; persisting process
+history without a separate approved budget; adding WMI, hashing or signature
+checks to the periodic path; process termination or limiting in this increment.
+
+**Consequences.** On the measured desktop 354–359 processes were enumerated per
+pass, 185–201 had readable counters and 157–158 were protected/inaccessible.
+A release probe measured a **10.7 ms median** pass, but **62.8 ms p95 missed the
+50 ms target** because of one host outlier (29.4 ms without it) at 5 s.
+Background cost rose from 0.036 % to
+**0.294 % of one core**, private memory from 12.40 MB to **13.47 MB p95**, with
+zero WebView2 and no process persistence. Foreground CPU median is **1.892 %**
+versus 1.869 %, essentially unchanged; tree private memory rose to **235–270 MB**,
+which is a recorded regression and a candidate for collapsing the off-screen
+panel. No process-level 24 h history exists, by design and by budget.

@@ -804,6 +804,7 @@ version = "0.1.0"
 dependencies = [
  "doctor-core",
  "sysinfo",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

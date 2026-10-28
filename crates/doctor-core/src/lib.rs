@@ -21,13 +21,23 @@ pub mod diagnosis;
 pub mod fixtures;
 pub mod history;
 pub mod metrics;
+pub mod process_rules;
+pub mod processes;
 pub mod rules;
 pub mod service;
 
 pub use config::MonitorConfig;
-pub use diagnosis::{Confidence, DiagnosticReport, Evidence, Finding, HealthStatus, Severity};
+pub use diagnosis::{
+    Confidence, DiagnosticReport, Evidence, Finding, HealthStatus, ProcessReport, Severity,
+};
 pub use metrics::{
     CpuMetrics, DiskMetrics, HistoryPoint, MemoryMetrics, MetricSample, PlatformInfo,
+};
+pub use processes::{
+    MAX_COLLECTED_PROCESSES, PROCESS_HISTORY_POINTS, PROCESS_INTERVAL_MS, ProcessAccess,
+    ProcessCollection, ProcessCollector, ProcessDashboard, ProcessEntry, ProcessHistoryPoint,
+    ProcessKey, ProcessMonitorConfig, ProcessMonitorHandle, ProcessSamplerStats, ProcessStatus,
+    SystemMemoryBreakdown,
 };
 pub use service::{
     Collector, DashboardState, EngineInfo, MonitorHandle, SampleObserver, SamplerStats,

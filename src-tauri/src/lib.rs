@@ -5,15 +5,19 @@
 //! tray process. Quit is a separate, explicit operation.
 //!
 //! Phase 1 now persists telemetry through `doctor-store`; the sampler still
-//! knows nothing about SQLite. Process metrics, security checks and remediation
-//! are deliberately absent. The env-gated status file is measurement tooling,
-//! not product code, and is marked `spike:` below.
+//! knows nothing about SQLite. Process metrics come from a separate read-only
+//! adapter and are never persisted. Security checks and remediation are
+//! deliberately absent. The env-gated status file is measurement tooling, not
+//! product code, and is marked `spike:` below.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use doctor_core::{DashboardState, MonitorConfig, MonitorHandle, SampleObserver};
-use doctor_platform::SysCollector;
+use doctor_core::{
+    DashboardState, MonitorConfig, MonitorHandle, ProcessDashboard, ProcessMonitorConfig,
+    ProcessMonitorHandle, SampleObserver,
+};
+use doctor_platform::{PlatformProcessCollector, SysCollector};
 use doctor_store::{StoreConfig, StoreHandle, StoreState, StoreStatus, default_db_path, start};
 use serde::Serialize;
 use tauri::{
@@ -37,14 +41,35 @@ impl MonitorSlot {
     }
 }
 
+struct ProcessSlot {
+    handle: Option<ProcessMonitorHandle>,
+    startup_error: Option<String>,
+}
+
+impl ProcessSlot {
+    fn stopped() -> Self {
+        Self {
+            handle: None,
+            startup_error: Some("the process sampler is not running".into()),
+        }
+    }
+}
+
 struct AppState {
     monitor: Mutex<MonitorSlot>,
+    processes: Mutex<ProcessSlot>,
     store: Mutex<Option<StoreHandle>>,
 }
 
 impl AppState {
     fn lock(&self) -> std::sync::MutexGuard<'_, MonitorSlot> {
         self.monitor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_processes(&self) -> std::sync::MutexGuard<'_, ProcessSlot> {
+        self.processes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -61,6 +86,7 @@ struct DashboardPayload {
     #[serde(flatten)]
     state: DashboardState,
     store: StoreStatus,
+    processes: ProcessDashboard,
 }
 
 #[tauri::command]
@@ -75,6 +101,18 @@ fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, S
                     .clone()
                     .unwrap_or_else(|| "the monitoring service is not running".into()));
             }
+        }
+    };
+
+    let processes = {
+        let slot = state.lock_processes();
+        match &slot.handle {
+            Some(handle) => handle.dashboard(),
+            None => ProcessDashboard::unavailable(
+                slot.startup_error
+                    .clone()
+                    .unwrap_or_else(|| "the process sampler is not running".into()),
+            ),
         }
     };
 
@@ -118,6 +156,7 @@ fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, S
             ..dashboard
         },
         store,
+        processes,
     })
 }
 
@@ -235,8 +274,26 @@ fn start_spike_status(app: &AppHandle) {
                             .and_then(|handle| serde_json::to_string(&handle.snapshot().status).ok())
                     })
                     .unwrap_or_else(|| "null".into());
+                let process_json = handle
+                    .try_state::<AppState>()
+                    .and_then(|state| {
+                        let slot = state.lock_processes();
+                        slot.handle.as_ref().map(|handle| {
+                            let dashboard = handle.dashboard();
+                            serde_json::json!({
+                                "collections": dashboard.stats.collections,
+                                "tracked": dashboard.stats.tracked_processes,
+                                "lastMicros": dashboard.stats.last_collection_micros,
+                                "peakMicros": dashboard.stats.peak_collection_micros,
+                                "sampledAtMs": dashboard.sampled_at_ms,
+                                "gapBeforeMs": dashboard.gap_before_ms,
+                            })
+                            .to_string()
+                        })
+                    })
+                    .unwrap_or_else(|| "null".into());
                 let body = format!(
-                    "{{\"pid\":{},\"samples\":{},\"uptimeMs\":{},\"avgTickMicros\":{},\"peakTickMicros\":{},\"windowOpen\":{},\"atMs\":{},\"store\":{}}}\n",
+                    "{{\"pid\":{},\"samples\":{},\"uptimeMs\":{},\"avgTickMicros\":{},\"peakTickMicros\":{},\"windowOpen\":{},\"atMs\":{},\"store\":{},\"processes\":{}}}\n",
                     std::process::id(),
                     samples,
                     uptime_ms,
@@ -244,7 +301,8 @@ fn start_spike_status(app: &AppHandle) {
                     peak_micros,
                     handle.get_webview_window("main").is_some(),
                     now_ms(),
-                    store_json
+                    store_json,
+                    process_json
                 );
                 if let Err(error) = std::fs::write(&path, body) {
                     eprintln!("system-doctor: spike status write failed: {error}");
@@ -273,6 +331,7 @@ pub fn run() {
         }))
         .manage(AppState {
             monitor: Mutex::new(MonitorSlot::stopped()),
+            processes: Mutex::new(ProcessSlot::stopped()),
             store: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
@@ -304,10 +363,19 @@ pub fn run() {
             let observer: SampleObserver = Arc::new(move |sample, interval_ms| {
                 sender.enqueue(sample, interval_ms);
             });
+            let collector = SysCollector::new_at_seq(starting_seq);
+            let core_count = collector.platform_info().core_count;
             let started = MonitorHandle::start_observed(
                 MonitorConfig::default(),
-                SysCollector::new_at_seq(starting_seq),
+                collector,
                 Some(observer),
+            );
+            let process_started = ProcessMonitorHandle::start(
+                ProcessMonitorConfig {
+                    logical_cores: core_count as u32,
+                    ..ProcessMonitorConfig::default()
+                },
+                PlatformProcessCollector::new(core_count),
             );
             {
                 let state = app.state::<AppState>();
@@ -321,6 +389,17 @@ pub fn run() {
                     Err(error) => {
                         eprintln!("system-doctor: monitoring service failed to start: {error}");
                         slot.startup_error = Some(error);
+                    }
+                }
+                let mut process_slot = state.lock_processes();
+                match process_started {
+                    Ok(monitor) => {
+                        process_slot.handle = Some(monitor);
+                        process_slot.startup_error = None;
+                    }
+                    Err(error) => {
+                        eprintln!("system-doctor: process sampler failed to start: {error}");
+                        process_slot.startup_error = Some(error);
                     }
                 }
             }
@@ -374,6 +453,13 @@ pub fn run() {
                         monitor.shutdown();
                     }
                     slot.startup_error = Some("the monitoring service has stopped".into());
+                }
+                {
+                    let mut slot = state.lock_processes();
+                    if let Some(mut monitor) = slot.handle.take() {
+                        monitor.shutdown();
+                    }
+                    slot.startup_error = Some("the process sampler has stopped".into());
                 }
                 if let Some(mut store) = state.lock_store().take() {
                     store.shutdown();

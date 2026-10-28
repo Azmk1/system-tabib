@@ -104,7 +104,7 @@ export function FindingsPanel({ report }: { report: DiagnosticReport }) {
   );
 }
 
-function FindingCard({ finding }: { finding: Finding }) {
+export function FindingCard({ finding }: { finding: Finding }) {
   const tone = severityTone(finding.severity);
 
   return (
@@ -154,6 +154,7 @@ function EvidenceRow({ evidence }: { evidence: Evidence }) {
           {evidence.comparator} {formatValue(evidence.threshold, evidence.unit)}
         </span>
         {window ? <span className="evidence__window">{window}</span> : null}
+        <span className="evidence__source">{evidence.source}</span>
         {evidence.note ? <span className="evidence__note">{evidence.note}</span> : null}
       </dd>
     </div>

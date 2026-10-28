@@ -55,7 +55,31 @@ try {
     $trayPresent = Test-TrayWindow -ProcessId $app.Id
     if (-not $trayPresent) { $failures.Add('tray host window not found') }
 
+    $processReady = Wait-Condition 15 {
+        $status = Read-SpikeStatus $statusPath
+        $null -ne $status -and $null -ne $status.processes -and [int]$status.processes.collections -ge 1
+    }
+    if (-not $processReady) { $failures.Add('process sampler did not publish a first collection') }
+    $processUi = $null
+    if ($processReady) {
+        Start-Sleep -Seconds 1
+        try {
+            $processUi = (& node (Join-Path $PSScriptRoot 'spike-cdp.mjs') --port $Port --action status 2>&1) | ConvertFrom-Json
+        } catch {
+            $processUi = $null
+        }
+        if ($null -eq $processUi -or $null -eq $processUi.processRows -or @($processUi.processRows).Count -eq 0) {
+            $failures.Add('Memory Investigator rendered no process rows')
+        }
+        if ($null -eq $processUi -or ([string]$processUi.processPanel) -notmatch 'Memory Investigator') {
+            $failures.Add('Memory Investigator panel was not found in the dashboard')
+        }
+    }
+
     $samplesBeforeClose = if ($statusReady) { [int](Read-SpikeStatus $statusPath).samples } else { -1 }
+    $processCollectionsBeforeClose = if ($processReady -and $null -ne (Read-SpikeStatus $statusPath).processes) {
+        [int](Read-SpikeStatus $statusPath).processes.collections
+    } else { -1 }
 
     $closeWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $null = Send-CloseToDashboard -ProcessId $app.Id
@@ -84,6 +108,16 @@ try {
     $samplingContinued = $samplesAfterClose -gt $samplesBeforeClose
     if (-not $samplingContinued) {
         $failures.Add("sample counter did not advance with the window closed ($samplesBeforeClose -> $samplesAfterClose)")
+    }
+    $processCollectionsAfterClose = if ($statusLater -and $null -ne $statusLater.processes) {
+        [int]$statusLater.processes.collections
+    } else { -1 }
+    $processSamplingContinued = $processCollectionsAfterClose -gt $processCollectionsBeforeClose
+    if (-not $processSamplingContinued) {
+        $failures.Add("process sampler did not advance with the window closed ($processCollectionsBeforeClose -> $processCollectionsAfterClose)")
+    }
+    if ($null -eq $statusLater -or $null -eq $statusLater.processes -or [int]$statusLater.processes.tracked -le 0) {
+        $failures.Add('process sampler reported no tracked rows while the window was closed')
     }
 
     for ($i = 1; $i -le $Cycles; $i++) {
@@ -144,9 +178,12 @@ try {
     $quitOk = Wait-Condition 15 { $app.HasExited }
     $quitMs = $quitWatch.ElapsedMilliseconds
     if (-not $quitOk) { $failures.Add('explicit Quit did not exit the process within 15s') }
+    # WebView2 teardown can trail host exit by a few hundred ms. The contract is
+    # "no survivor after 10 s", not "no survivor in the first sample".
+    $webviewsGone = Wait-Condition 10 { @(Get-AppWebViewProcessIds).Count -eq 0 }
     $webviewsAfterQuit = @(Get-AppWebViewProcessIds).Count
-    if ($webviewsAfterQuit -ne 0) {
-        $failures.Add("$webviewsAfterQuit WebView2 process(es) survived quit")
+    if (-not $webviewsGone -or $webviewsAfterQuit -ne 0) {
+        $failures.Add("$webviewsAfterQuit WebView2 process(es) survived quit after 10s")
     }
     if ($quitOk -and $app.ExitCode -ne 0) {
         $failures.Add("quit exit code was $($app.ExitCode), expected 0")
@@ -164,6 +201,12 @@ try {
         samplesBeforeClose = $samplesBeforeClose
         samplesAfterClose = $samplesAfterClose
         samplingContinued = $samplingContinued
+        processCollectionsBeforeClose = $processCollectionsBeforeClose
+        processCollectionsAfterClose = $processCollectionsAfterClose
+        processSamplingContinued = $processSamplingContinued
+        processTrackedRows = if ($statusLater -and $null -ne $statusLater.processes) { [int]$statusLater.processes.tracked } else { 0 }
+        processUiRows = if ($null -ne $processUi -and $null -ne $processUi.processRows) { @($processUi.processRows).Count } else { 0 }
+        processPanelPresent = ($null -ne $processUi -and ([string]$processUi.processPanel) -match 'Memory Investigator')
         quitExitCode = if ($quitOk) { $app.ExitCode } else { $null }
         quitMs = $quitMs
         webviewsAfterQuit = $webviewsAfterQuit
