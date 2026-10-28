@@ -21,7 +21,9 @@ plugin 2.5.4, Balanced power plan. The app and the measuring shell ran
 
 Repository: `C:\Users\azmrk\Documents\GitHub\something`. Phase 0 is
 `c597a22`; the reviewed lifecycle spike is `aafd10e`; persistence/platform was
-`bb50404` + `ded46dc`; this increment is committed after the measurements below.
+`bb50404` + `ded46dc`; this increment is **`9974894`** (implementation and
+architecture record). The report-only update that adds this hash is a follow-up
+commit so the measured tree is self-contained.
 
 ---
 
@@ -386,6 +388,11 @@ Authorised scope: profile the existing store, reduce 24 h 1 Hz storage to the
 approved 25 MiB target without lowering fidelity, make rule windows gap-aware,
 and re-run the lifecycle and resource regressions. No process expansion,
 security checks, notifications, remediation, elevation or autostart was added.
+
+Evidence files (git-ignored): `artifacts/storage-profile/final24-{1,2,3}.json`
+(three 24 h fills), `final-24h-profile.json`, `final-migration-report.json`,
+`artifacts/bg-v2.json`, `artifacts/fg-v2-{1..6}.json`,
+`artifacts/lifecycle-v2b.json`, `artifacts/storage-v2-final-tests.log`.
 
 ### Original bottleneck (evidence)
 
