@@ -819,11 +819,53 @@ checks to the periodic path; process termination or limiting in this increment.
 
 **Consequences.** On the measured desktop 354–359 processes were enumerated per
 pass, 185–201 had readable counters and 157–158 were protected/inaccessible.
-A release probe measured a **10.7 ms median** pass, but **62.8 ms p95 missed the
-50 ms target** because of one host outlier (29.4 ms without it) at 5 s.
-Background cost rose from 0.036 % to
-**0.294 % of one core**, private memory from 12.40 MB to **13.47 MB p95**, with
-zero WebView2 and no process persistence. Foreground CPU median is **1.892 %**
-versus 1.869 %, essentially unchanged; tree private memory rose to **235–270 MB**,
-which is a recorded regression and a candidate for collapsing the off-screen
-panel. No process-level 24 h history exists, by design and by budget.
+The original release probe measured a **10.7 ms median** pass, but **62.8 ms p95**
+from one cold transient in a 20-sample run. A 120-pass release probe with process
+churn later measured **11.68 ms p50 / 18.06 ms p95 / 20.78 ms p99 / 27.41 ms
+max**, meeting the 50 ms target; the original result is kept in §ADR-041 history.
+Background cost rose from 0.036 % to **0.294 % of one core** and then measured
+**0.289 % / 11.58 MB p95** on the final build, with zero WebView2 and no process
+persistence. Foreground CPU is 2.0–2.1 % and tree memory is **200.8 MB default /
+279.7 MB open** after conditional mounting (ADR-042), versus 235–270 MB when the
+panel was always mounted. No process-level 24 h history exists, by design and by
+budget.
+
+## ADR-042 — Foreground efficiency: conditional process view, first-sample retry, no process enumeration in the system collector
+
+**Context.** The process-investigation build mounted the Memory Investigator even
+when it was below the fold. Tree-private memory rose to 235–270 MB and the
+off-screen panel accounted for roughly 20–50 MB of WebView2 allocation. The first
+dashboard poll also returned before the engine's first 1 s sample, then waited a
+full 2 s presentation tick, so the loading state was visible for ~3 s. Separately,
+`SysCollector::new()` used `System::new_all()`, which enumerated every process on
+the startup path even though the independent process collector already owns that
+work.
+
+**Decision.**
+
+- Mount the process table, detail pane and sparklines **only when the user opens
+  the Memory Investigator**. Keep a compact live summary (process count,
+candidate state, cadence) always visible. Do not virtualize eight rows.
+- Keep the 2 s presentation cadence once data is flowing, but retry every 150 ms
+  while `latest` is null, for at most 20 attempts before falling back to the
+  normal cadence. Telemetry sampling remains at 1 s and is not changed.
+- Let the system collector start from an empty `System`, refresh the CPU list,
+  take a usage baseline and refresh memory. Process enumeration stays in
+  `doctor-platform`'s process collector only.
+- Keep the opt-in startup trace (`SYSTEM_DOCTOR_STARTUP_TRACE`) and the
+  release-mode latency probe as measurement tooling, not product features.
+
+**Rejected:** virtualizing the eight-row table; hiding process findings entirely;
+changing the 2 s presentation cadence permanently to 150 ms; lowering the
+sampling interval; raising the memory budget; adding a frontend test framework
+just for the retry; moving safety or store initialization off the startup path.
+
+**Consequences.** Default foreground tree-private p95 fell to **200.77 MB**
+(prompt shell 196.6 MB in the state probe); opening the investigation view costs
+**279.67 MB** and remains an explicit on-demand trade-off. Five and thirty
+open/close cycles each added about **7 MB once**, not continuously. Dashboard
+data-ready improved from 3.08–3.20 s to **1.55–1.76 s**; the recorded
+tray-ready target remains 0.34–0.49 s. Startup window time was 416–632 ms across
+six launches. The system collector no longer incurs a second process walk at
+startup. The 150 ms retry is bounded to the empty state and stops as soon as the
+first sample arrives (at most 20 attempts); no unbounded polling was introduced.

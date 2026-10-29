@@ -42,13 +42,16 @@ absent. `docs/PROGRESS.md` §2–3 tracks the evidence.
   system cache, kernel, commit, standby and compression limits are explained.
   Two bounded rules surface a process with sustained full-core CPU or growing
   private commit as a candidate for investigation, not a leak diagnosis.
-- Measured background cost with persistence and process sampling: 0.294 % of one
-  core, 13.47 MB private p95, zero WebView2 processes; process pass 10.7 ms
-  median, but 62.8 ms p95 missed the 50 ms target because of one host outlier.
-  Foreground median 1.892 % with 2 s UI; tree memory rose to 235–270 MB and is
-  recorded as a regression, not hidden.
+- Measured background cost with persistence and process sampling: **0.289 % of
+  one core, 11.58 MB private p95**, zero WebView2 processes. A 120-pass release
+  probe with process churn measured the process pass at **18.1 ms p95 / 27.4 ms
+  max**. Foreground tree memory is **200.8 MB p95** with the Memory Investigator
+  collapsed; opening it on demand costs 279.7 MB. Startup to the window is
+  416–632 ms; tray-ready is 341–491 ms.
 - Store latency 356–361 µs p50 / 468–598 µs p95 per 32-row batch; queue 64,
-  zero dropped in the instrumented run; raw history 233.29 B/row.
+  zero dropped in the instrumented run; raw history 233.29 B/row. The
+  foreground panel is mounted only when opened; five and thirty navigation
+  cycles both added about 7 MB once, not growing with use.
 
 Still missing: notifications, security checks and any remediation. Process
 investigation is read-only; it never terminates or limits a process.

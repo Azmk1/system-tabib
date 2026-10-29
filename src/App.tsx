@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 import { LoadingState, OfflineState, TopBar } from './components/Chrome';
 import { EnginePanel, IntervalControl } from './components/Controls';
 import { FindingsPanel, StatusPanel } from './components/Diagnostics';
@@ -89,9 +91,49 @@ function Dashboard({ state, error, pending, onChangeInterval }: DashboardProps) 
         </aside>
       </div>
 
-      <section className="process-section" aria-label="Process investigation">
-        <ProcessPanel processes={state.processes} />
-      </section>
+      <ProcessSection processes={state.processes} />
     </main>
+  );
+}
+
+/**
+ * The process view is intentionally conditional. It is useful on demand but
+ * costs WebView2 memory whenever it is mounted, even below the fold; keep a
+ * compact live summary visible and mount the charts/table only when opened.
+ */
+function ProcessSection({ processes }: { processes: DashboardState['processes'] }) {
+  const [open, setOpen] = useState(false);
+  const candidateLabel = processes.error
+    ? 'unavailable'
+    : processes.report.status === 'warming_up'
+      ? 'calibrating'
+      : `${processes.report.findings.length} candidate${processes.report.findings.length === 1 ? '' : 's'}`;
+
+  return (
+    <section className="process-section" aria-label="Process investigation">
+      <div className="process-gate">
+        <div className="process-gate__copy">
+          <span className="process-gate__eyebrow">Memory Investigator</span>
+          <p className="process-gate__summary">
+            {processes.processCount.toLocaleString()} processes · {candidateLabel} · 5s read-only
+            {processes.error ? ` · ${processes.error}` : ''}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="process-gate__toggle"
+          aria-expanded={open}
+          aria-controls="process-investigator"
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? 'Hide' : 'Open'}
+        </button>
+      </div>
+      {open ? (
+        <div id="process-investigator">
+          <ProcessPanel processes={processes} />
+        </div>
+      ) : null}
+    </section>
   );
 }

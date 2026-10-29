@@ -11,6 +11,14 @@ const HIDDEN_POLL_MS = 2_000;
  * was the largest avoidable foreground cost in the spike.
  */
 const UI_REFRESH_MS = 2_000;
+/**
+ * The first sample lands one interval after the engine starts. Keep the
+ * presentation cadence at 2 s once data is flowing, but do not make the user
+ * wait a full presentation tick to see that first reading.
+ */
+const INITIAL_RETRY_MS = 150;
+/** Bound the fast retry so a stalled engine falls back to the normal cadence. */
+const INITIAL_RETRY_LIMIT = 20;
 
 export interface MonitorHook {
   state: DashboardState | null;
@@ -36,14 +44,16 @@ export function useMonitor(): MonitorHook {
   useEffect(() => {
     let stopped = false;
     let inFlight = false;
+    let firstSampleRetries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const schedule = () => {
+    const schedule = (awaitingFirstSample = false) => {
       if (stopped) return;
       const sampling = intervalRef.current > 0 ? intervalRef.current : FALLBACK_INTERVAL_MS;
       const visibleCadence = Math.max(UI_REFRESH_MS, sampling);
       const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-      timer = setTimeout(tick, hidden ? Math.max(HIDDEN_POLL_MS, visibleCadence) : visibleCadence);
+      const delay = awaitingFirstSample && !hidden ? INITIAL_RETRY_MS : hidden ? Math.max(HIDDEN_POLL_MS, visibleCadence) : visibleCadence;
+      timer = setTimeout(tick, delay);
     };
 
     const tick = async () => {
@@ -55,12 +65,15 @@ export function useMonitor(): MonitorHook {
         intervalRef.current = next.config.intervalMs;
         setState(next);
         setError(null);
+        const awaiting = next.latest === null && firstSampleRetries < INITIAL_RETRY_LIMIT;
+        firstSampleRetries = next.latest === null ? firstSampleRetries + 1 : 0;
+        if (!stopped) schedule(awaiting);
       } catch (err) {
         if (stopped) return;
         setError(err instanceof Error ? err.message : String(err));
+        if (!stopped) schedule();
       } finally {
         inFlight = false;
-        if (!stopped) schedule();
       }
     };
 

@@ -104,27 +104,30 @@ the 25 MiB system-telemetry budget is untouched. Evidence: `docs/PROGRESS.md`
 - Critical-only notifications with per-rule cooldown, global rate limit and a
   "why no notification?" explanation.
 - CI on Windows, a longer process soak, and the runtime network capture.
-- Foreground tree-memory regression: 235–270 MB with the process panel versus
-  198–214 MB before it. CPU is 1.892 % median, essentially unchanged. Collapse or
-  virtualise the off-screen process section before adding a foreground memory gate.
+- Foreground default tree memory is now 200.8 MB p95 with the Memory Investigator
+  collapsed (241.4 MB when it was always mounted). Opening the investigation view
+  on demand costs 279.7 MB; no foreground memory gate exists yet. Five and thirty
+  open/close cycles both added ~7 MB once, not continuously.
 
 **Gate:**
 
 1. With the dashboard closed at 1 s: ≤ 1 % of one core (10-min mean) and
    ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
    **Verified: storage build over 605.9 s — 0.036 % of one core, 12.40 MB, zero
-   processes. Process build over 303.3 s — 0.294 % / 13.47 MB, zero processes;
-   a full 10-minute process-build run remains to be repeated.**
+   processes. Process build over 303.3 s — 0.294 % / 13.47 MB, zero processes.
+   Final foreground-efficiency build over 302.6 s — 0.289 % / 11.58 MB, zero
+   processes; a full 10-minute process-build run remains to be repeated.**
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
-   quit completes in < 2 s. **Verified with process sampling: 20/20, 386–461 ms
-   close, 613–655 ms reopen, 519 ms quit, exit 0, no WebView2 survivors. Final
-   binary smoke also passed (412/632/529 ms).**
+   quit completes in < 2 s. **Verified with process sampling: 20/20, 412 ms
+   close, 642–649 ms reopen, 561 ms quit, exit 0, no WebView2 survivors.**
 3. History survives restart; rows older than 24 h are gone within 5 min; DB
    ≤ 25 MiB/day; system tick p95 < 5 ms with process sampling.
    **Pass on storage/restart/retention: 19.22 MiB/day (22.69 MiB with WAL).**
-   The process pass is independent (10.7 ms median, 62.8 ms p95 including one
-   host outlier) and does not run on the UI thread; the prior system tick
-   666 µs avg / 1.361 ms peak remains the last direct tick measurement.
+   The process pass is independent and does not run on the UI thread: **18.1 ms
+   p95 / 27.4 ms max over 120 release passes with churn**, replacing the earlier
+   20-pass 62.8 ms transient. The prior system tick 666 µs avg / 1.361 ms peak
+   remains the last direct tick measurement. Startup to the window was 416–632 ms
+   and tray-ready 341–491 ms across six launches, below the 1.5 s target.
 4. A single-sample spike, a brief burst and a sleep/resume gap each produce no
    finding; tests prove both. **Verified in deterministic tests: gap, explicit
    gap metadata, backward clock and interval change; physical sleep is manual.**

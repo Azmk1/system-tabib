@@ -20,6 +20,25 @@ const arg = (name, fallback) => {
 const port = Number(arg('--port', '9223'));
 const action = arg('--action', 'status');
 
+const MEMORY_EXPRESSION = `JSON.stringify({
+  url: location.href,
+  title: document.title,
+  heap: performance.memory ? {
+    used: performance.memory.usedJSHeapSize,
+    total: performance.memory.totalJSHeapSize,
+    limit: performance.memory.jsHeapSizeLimit
+  } : null,
+  nodes: document.getElementsByTagName('*').length,
+  panels: document.querySelectorAll('.panel').length,    processMounted: !!document.querySelector('.panel--processes'),
+    processDisplayed: !!document.querySelector('.panel--processes') && getComputedStyle(document.querySelector('.process-section')).display !== 'none',
+    processRows: document.querySelectorAll('.process-table tbody tr').length,
+  processHeight: Math.round(document.querySelector('.process-section')?.getBoundingClientRect().height ?? 0),
+  sparklinePoints: Array.from(document.querySelectorAll('.sparkline__line')).map((path) => (path.getAttribute('d')?.match(/[ML]/g) ?? []).length),
+  scrollY: Math.round(window.scrollY),
+  scrollHeight: document.documentElement.scrollHeight,
+  viewport: [window.innerWidth, window.innerHeight]
+})`;
+
 const EXPRESSIONS = {
   quit: `(() => {
     const button = document.querySelector('.topbar__quit');
@@ -27,10 +46,43 @@ const EXPRESSIONS = {
     button.click();
     return 'clicked';
   })()`,
+  memory: MEMORY_EXPRESSION,
+  scrollTop: `(() => { window.scrollTo({ top: 0, behavior: 'instant' }); return 'top'; })()`,
+  scrollProcess: `(() => {
+    const section = document.querySelector('.process-section');
+    if (!section) return 'missing';
+    section.scrollIntoView({ block: 'start', behavior: 'instant' });
+    return 'scrolled';
+  })()`,
+  openProcess: `(() => {
+    const button = document.querySelector('.process-gate__toggle');
+    if (!button) return 'missing';
+    if (button.getAttribute('aria-expanded') !== 'true') button.click();
+    return 'opened';
+  })()`,
+  closeProcess: `(() => {
+    const button = document.querySelector('.process-gate__toggle');
+    if (!button) return 'missing';
+    if (button.getAttribute('aria-expanded') === 'true') button.click();
+    return 'closed';
+  })()`,
+  hideProcess: `(() => {
+    const section = document.querySelector('.process-section');
+    if (!section) return 'missing';
+    section.style.display = 'none';
+    return 'hidden';
+  })()`,
+  showProcess: `(() => {
+    const section = document.querySelector('.process-section');
+    if (!section) return 'missing';
+    section.style.display = '';
+    return 'shown';
+  })()`,
   status: `JSON.stringify({
     url: location.href,
     title: document.title,
     panels: document.querySelectorAll('.panel').length,
+    processMounted: !!document.querySelector('.panel--processes'),
     cores: document.querySelectorAll('.cores__bar').length,
     quitButton: !!document.querySelector('.topbar__quit'),
     engine: (document.querySelector('.panel--engine')?.innerText ?? '').replace(/\\s+/g, ' ').trim(),

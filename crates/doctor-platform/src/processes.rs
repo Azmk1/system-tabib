@@ -5,6 +5,19 @@
 //! working set and private committed memory. A process that cannot be opened is
 //! represented as denied with null counters, never as zero usage.
 
+/// Wall-clock cost of one process pass, in microseconds. `snapshot` covers the
+/// toolhelp calls, `open` includes the full/limited `OpenProcess` attempts,
+/// `cpu` and `memory` cover the counter calls. `total` includes sorting, the
+/// memory breakdown, and all bookkeeping; stage sums need not equal it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessTimings {
+    pub snapshot_micros: u64,
+    pub open_micros: u64,
+    pub cpu_micros: u64,
+    pub memory_micros: u64,
+    pub total_micros: u64,
+}
+
 #[cfg(not(windows))]
 mod platform {
     use doctor_core::{ProcessCollection, ProcessCollector};
@@ -34,8 +47,10 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use super::ProcessTimings;
     use std::collections::{HashMap, HashSet};
     use std::mem::{size_of, zeroed};
+    use std::time::Instant;
 
     use doctor_core::{
         MAX_COLLECTED_PROCESSES, ProcessAccess, ProcessCollection, ProcessCollector, ProcessEntry,
@@ -66,6 +81,7 @@ mod platform {
         core_count: u32,
         /// Keyed by PID + creation time, so a recycled PID starts a fresh delta.
         baseline: HashMap<ProcessKey, (u64, u64)>,
+        last_timings: ProcessTimings,
     }
 
     impl WindowsProcessCollector {
@@ -73,12 +89,23 @@ mod platform {
             Self {
                 core_count: core_count.max(1) as u32,
                 baseline: HashMap::new(),
+                last_timings: ProcessTimings::default(),
             }
         }
 
+        pub fn last_timings(&self) -> ProcessTimings {
+            self.last_timings
+        }
+
         fn collect_inner(&mut self, captured_at_ms: u64) -> ProcessCollection {
+            let total_start = Instant::now();
+            let snapshot_start = Instant::now();
             let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
             if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+                self.last_timings = ProcessTimings {
+                    total_micros: total_start.elapsed().as_micros() as u64,
+                    ..ProcessTimings::default()
+                };
                 return ProcessCollection::unavailable(
                     captured_at_ms,
                     format!(
@@ -87,6 +114,7 @@ mod platform {
                     ),
                 );
             }
+            let mut snapshot_micros = snapshot_start.elapsed().as_micros() as u64;
 
             let mut entries: Vec<ProcessEntry> = Vec::new();
             let mut next_baseline: HashMap<ProcessKey, (u64, u64)> = HashMap::new();
@@ -99,6 +127,9 @@ mod platform {
             let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
             entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
             let mut has_entry = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+            let mut open_micros = 0u64;
+            let mut cpu_micros = 0u64;
+            let mut memory_micros = 0u64;
             while has_entry {
                 process_count += 1;
                 let pid = entry.th32ProcessID;
@@ -111,6 +142,9 @@ mod platform {
                         self.core_count,
                         &self.baseline,
                     );
+                    open_micros = open_micros.saturating_add(observed.open_micros);
+                    cpu_micros = cpu_micros.saturating_add(observed.cpu_micros);
+                    memory_micros = memory_micros.saturating_add(observed.memory_micros);
                     if let Some(cpu_total) = observed.cpu_total_100ns {
                         next_baseline.insert(observed.key, (cpu_total, captured_at_ms));
                     }
@@ -130,7 +164,10 @@ mod platform {
                     entries.push(observed.entry);
                 }
                 entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+                let next_start = Instant::now();
                 has_entry = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+                snapshot_micros =
+                    snapshot_micros.saturating_add(next_start.elapsed().as_micros() as u64);
             }
             unsafe { CloseHandle(snapshot) };
 
@@ -159,6 +196,13 @@ mod platform {
 
             self.baseline = next_baseline;
             let memory = memory_breakdown(working_set_sum, private_sum, observed_count);
+            self.last_timings = ProcessTimings {
+                snapshot_micros,
+                open_micros,
+                cpu_micros,
+                memory_micros,
+                total_micros: total_start.elapsed().as_micros() as u64,
+            };
             ProcessCollection {
                 captured_at_ms,
                 processes: entries,
@@ -183,6 +227,9 @@ mod platform {
         key: ProcessKey,
         entry: ProcessEntry,
         cpu_total_100ns: Option<u64>,
+        open_micros: u64,
+        cpu_micros: u64,
+        memory_micros: u64,
     }
 
     fn observe_process(
@@ -192,7 +239,9 @@ mod platform {
         core_count: u32,
         baseline: &HashMap<ProcessKey, (u64, u64)>,
     ) -> Observed {
+        let open_start = Instant::now();
         let (handle, limited, error) = open_process(pid);
+        let open_micros = open_start.elapsed().as_micros() as u64;
         let Some(handle) = handle else {
             let status = if error == 87 {
                 ProcessStatus::Exited
@@ -221,11 +270,18 @@ mod platform {
                     history: Vec::new(),
                 },
                 cpu_total_100ns: None,
+                open_micros,
+                cpu_micros: 0,
+                memory_micros: 0,
             };
         };
 
+        let cpu_start = Instant::now();
         let times = process_times(handle);
+        let cpu_micros = cpu_start.elapsed().as_micros() as u64;
+        let memory_start = Instant::now();
         let memory = process_memory(handle);
+        let memory_micros = memory_start.elapsed().as_micros() as u64;
         let started_at_ms = times.map_or(0, |times| filetime_to_unix_ms(times.0));
         let key = ProcessKey { pid, started_at_ms };
         let mut access_notes = Vec::new();
@@ -282,6 +338,9 @@ mod platform {
             key,
             entry,
             cpu_total_100ns,
+            open_micros,
+            cpu_micros,
+            memory_micros,
         }
     }
 
@@ -463,6 +522,19 @@ mod platform {
                 dwHighDateTime: 0,
             };
             assert_eq!(filetime_to_unix_ms(value), 0);
+        }
+
+        #[test]
+        fn real_pass_reports_bounded_stage_timings() {
+            let mut collector = WindowsProcessCollector::new(8);
+            let _ = collector.collect();
+            let timings = collector.last_timings();
+            assert!(timings.total_micros > 0);
+            assert!(timings.snapshot_micros > 0);
+            assert!(timings.open_micros > 0);
+            assert!(timings.cpu_micros > 0);
+            assert!(timings.memory_micros > 0);
+            assert!(timings.snapshot_micros <= timings.total_micros);
         }
 
         #[test]

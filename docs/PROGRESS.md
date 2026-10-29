@@ -1,26 +1,30 @@
 # Progress
 
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 1 **read-only process investigation increment
-complete**. The tray-resident lifecycle, typed SQLite 24 h history, restart
-recovery, retention, hard caps, gap-split diagnostic windows, per-finding
-limitations, Windows process collection, honest memory accounting and the Memory
-Investigator are implemented and tested. Notifications, security checks and the
-rest of Phase 1 remain out of scope.
+**Current milestone:** Phase 1 **foreground efficiency and performance
+reliability increment complete**. The tray-resident lifecycle, typed SQLite 24 h
+history, restart recovery, retention, hard caps, gap-split diagnostic windows,
+per-finding limitations, Windows process collection, honest memory accounting,
+the Memory Investigator and its on-demand mounting are implemented and tested.
+Notifications, security checks and the rest of Phase 1 remain out of scope.
 
 **Measured result:** the compact schema still keeps 24 h of 1 Hz raw samples at
 **20,156,416 B (19.22 MiB)** in the six-volume/12-core fill, below the 25 MiB
-target; the measured pre-checkpoint main+WAL state was 23,789,216 B (22.69 MiB),
-not the invalid 24,309,408 B sum of the final main file and the older WAL. With
-process sampling the background run measured **0.294 % of one core / 0.0245 %
-of total**, **13.47 MB private p95**, no WebView2 processes and no process
-persistence. A process pass has a **10.7 ms median** release-probe cost, but its
-**62.8 ms p95 missed the 50 ms target** because of one host outlier. Foreground
-CPU median is **1.892 %** (all three runs under 3 %), essentially the prior
-1.869 % baseline, but tree memory is **235–270 MB** versus 198–214 MB: a recorded
-memory regression, not a budget pass. Startup was 495–754 ms in four of six
-starts, with 1,882 ms and 6,413 ms outliers against the 1.5 s target. The
-previous 742 B/row / 52–64 MB/day result is preserved as history in §3.3 and was
+target; main+WAL measured 22.69 MiB. The final background run with process
+sampling over **302.6 s** measured **0.289 % of one core / 0.0241 % of total**,
+**11.58 MB private p95**, no WebView2 processes and no process persistence. The
+process pass now has **18.1 ms p95 / 20.8 ms p99 / 27.4 ms max over 120 release
+passes with process churn**, so the prior 62.8 ms p95 is explained as a single
+transient in the second of 20 samples, not a steady-state tail. Foreground tree
+memory with the dashboard default (Memory Investigator collapsed) is **200.77
+MB p95** versus **241.38 MB** when the panel was always mounted; opening the
+panel on demand costs **279.67 MB**. CPU is 2.137 % default / 2.035 % open, all
+under 3 %. Startup to the window is **416–632 ms**; the opt-in stage trace puts
+tray-ready at **341–491 ms**, below the 1.5 s target. A new, un-budgeted
+"first data" readiness measurement is 1.55–1.76 s because the first sample is
+one interval behind the window; the 2 s presentation wait was replaced by a
+bounded 150 ms retry (at most 20 attempts) until that first sample arrives. The
+previous 742 B/row and 62.8 ms results are preserved as history in §3.3 and §3.5,
 not tuned away.
 
 Environment: Windows 11 Home 26300, Intel Core i5-10500H (6C/12T), 15.8 GiB RAM,
@@ -752,6 +756,145 @@ a candidate for collapsing or virtualising the off-screen process section.
 
 ---
 
+## 3.6 Phase 1 foreground efficiency and performance reliability increment (2026-10-28)
+
+Authorised scope: investigate the foreground memory regression, process-pass
+latency and startup outliers; apply only evidence-backed fixes; re-measure. No
+feature panel, notification, security check, remediation, persistence or
+privileged service was added. The five-second process cadence and every
+diagnostic contract are unchanged.
+
+### Root causes and fixes
+
+1. **The Memory Investigator was mounted even when off-screen.** At 1320×844
+   the process section sat below the fold but React, both sparklines, the table,
+   the detail pane and its subscriptions were live. Conditional mounting behind
+   a compact live summary removed **165 DOM nodes** (411 → 246) and moved the
+   default tree-private p95 from **257.89 MB to 196.61 MB** in the matched probe.
+   The summary still reports process count and candidate state, so information
+   is not hidden; only the expensive table/charts are deferred until opened.
+2. **The first dashboard poll waited one full presentation tick.** The window
+   opens before the engine's first 1 s sample. The first `get_dashboard_state`
+   therefore returned an empty state, and the next poll was 2 s away. A 150 ms
+   retry now runs until `latest` is non-null (at most 20 attempts, then the
+   normal 2 s cadence); the cadence returns to 2 s once data arrives, and
+   telemetry sampling is untouched. In the 6-launch startup probe this cut
+   dashboard-with-data from 3.08–3.20 s to 1.55–1.76 s.
+3. **`System::new_all()` enumerated every process on the startup path.** The
+   system collector needs only CPU and RAM; process enumeration belongs to the
+   independent process collector. It now starts from an empty `System`, fills
+   the CPU list, takes a usage baseline and refreshes memory. The stage trace
+   puts store-open at ~53 ms, system-monitor start at ~356 ms, process-monitor
+   start at +0.3 ms, tray at +9 ms and the window build at 786–956 ms after
+   `run()` begins. The native window can be visible before `WebviewWindowBuilder::build()`
+   returns (WebView2 setup continues), so the harness sees 416–632 ms while the
+   trace records the later completion. No safety or store initialization was
+   moved off the path.
+4. **The 62.8 ms process-pass outlier was a one-off transient, not steady state.**
+   In the original 20-pass probe it was pass 2 only; passes 3–20 were ~9–13 ms
+   and pass 1 was 17.6 ms. A new release probe over **120 passes with continuous
+   short-lived `cmd.exe` churn** produced p50 11.68 ms, p95 18.06 ms, p99 20.78 ms
+   and max 27.41 ms. Stage medians: enumeration 8.52 ms, open/access 0.91 ms,
+   CPU counters 0.33 ms, memory counters 0.53 ms. No scheduling change was
+   justified; collection already runs on its own 5 s thread and never on the UI
+   thread.
+
+### Foreground memory and CPU states (release build, 120 s matched runs)
+
+| State | Tree private p95 | Host private p95 | Tree CPU, one core | Total-system CPU |
+|---|---:|---:|---:|---:|
+| Dashboard default, panel collapsed | **200.77 MB** | 11.72 MB | **2.137 %** | 0.1781 % |
+| Memory Investigator open | **279.67 MB** | 11.93 MB | **2.035 %** | 0.1696 % |
+| Prior process build, panel always mounted (three 121 s runs) | 235–270 MB (median 241.38) | 12.86–12.94 MB | 1.631–2.420 % (median 1.892) | — |
+
+Default tree memory is **40.6 MB (16.8 %) below** the prior always-mounted
+median. Opening the panel still costs about 79 MB of WebView2 allocation; that
+is the deliberate on-demand trade-off, not a hidden default. CPU differences of
+±0.25 pp are within run-to-run variance; all runs are below the 3 % target.
+
+A separate state probe at 15–32 s per phase measured top/visible/hidden/after
+open-close/closed/reopened private p95 of **196.6 / 280.5 / 236.5 / 247.8 /
+11.5 / 187.7 MB**, with 246 nodes collapsed and 417 when open; the JS heap was
+only 2.97–4.58 MB, so the tree delta is WebView2/renderer allocation, not a
+growing React object graph or retained chart data. Five open/close cycles moved
+the tree **+7.09 MB**; thirty cycles moved it **+7.07 MB** (195.92 → 203.00 MB),
+so the increase is a one-time allocator plateau, not continuous growth.
+
+### Background, storage and queue (302.6 s, window destroyed)
+
+| Measurement | Result |
+|---|---|
+| Host CPU | **0.289 % one core / 0.0241 % total** |
+| Host private p95 / max | **11.58 MB / 11.58 MB** |
+| Host working set p95 | 33.57 MB |
+| WebView2 during measurement | 0 |
+| Logical process write counters | 358,440 B over 302.6 s (~102.4 MB/day; not physical SSD writes) |
+| Database main file | 528,384 B start and end (no growth) |
+| WAL | 0 → 391,432 B; total 528,384 → 952,584 B (+424,200 B) |
+| Store at lifecycle end | pending 0, peak pending 15 of 64, dropped 0, clock-rejected 0 |
+| Flush latency | last 343 µs, average 2,082 µs, peak 3,032 µs (instrumented lifecycle status) |
+| Process sampler | last pass 9.20 ms in background reading; 11.15 ms / 14 tracked at lifecycle end |
+
+Background CPU is within 0.3 pp of the prior 0.294 %, and private p95 is
+**1.89 MB lower** than the prior 13.47 MB. The main DB file is stable in this
+window; WAL growth is normal checkpoint behaviour and is included in the total.
+The main+WAL pair, not logical write counters, is the storage evidence.
+
+### Startup cold/warm stage trace (6 releases)
+
+| Stage | Measured |
+|---|---|
+| Window visible, harness | 416–632 ms (first launch 555 ms) |
+| Tray ready, trace | 341–491 ms |
+| Store ready | 52–160 ms |
+| System monitor ready | 356–482 ms |
+| Process monitor ready | +0.3–0.6 ms after system monitor |
+| Dashboard window built | 786–956 ms from `run()` start |
+| First sample rendered | 1,548–1,760 ms (first launch 1,716 ms) |
+
+The old 1,882 ms and 6,413 ms window-start outliers did **not** reproduce in
+six launches (max 632 ms). The evidence is consistent with a one-off host event
+on the earlier first launch (Defender or page cache) rather than repeatable
+blocking work, but that cause remains unproven. The defined "startup to tray"
+target (process start → tray ready < 1.5 s) passes at 0.34–0.49 s. "First data ready"
+(1.55–1.76 s) is reported as a new observation; it is not substituted for the
+existing target and no budget was raised.
+
+### Verification executed
+
+- `cargo test --workspace --all-targets`: **89 passed, 0 failed** (53 core unit,
+  2 core integration, 7 platform unit, 2 platform real-counter integration,
+  6 store unit, 19 store integration; examples/doc-tests empty).
+- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all
+  -- --check`: clean.
+- `npm run typecheck` and `npm run build`: clean.
+- 20-cycle lifecycle: **20/20**, startup 511 ms, close 412 ms, reopen
+  642–649 ms, Quit 561 ms/exit 0, 0 WebView2 survivors, 8 UI rows, 14 tracked.
+- 120-pass release probe with churn: p50 11.68 / p95 18.06 / p99 20.78 / max
+  27.41 ms. Six-launch startup trace; 302.6 s background; two 120 s foreground
+  runs; 5- and 30-cycle navigation probes. Artifacts are git-ignored.
+- Final release smoke with the bounded retry and `custom-protocol`: **6/6
+  phases**, 246 nodes collapsed / 417 open, 8 process rows, no failures. The
+  phases were **10 s**, so this is functional evidence only, not a resource
+  budget result; the 120 s matched runs above remain the CPU/memory evidence.
+
+### Remaining failures / uncertainty
+
+- The panel-open state is still 279.7 MB p95; no foreground memory budget exists.
+  The next increment may add a gate only after deciding whether 280 MB is
+  acceptable for an explicit investigation view.
+- First data ready is 1.55–1.76 s. It misses a hypothetical 1.5 s data-ready
+  target but meets the recorded tray-ready target; no budget was rewritten.
+- The 6.4 s cold outlier was not reproduced, so its host/Defender cause remains
+  unproven. Six launches are enough to publish the absence in this run, not to
+  claim it can never recur. Launch 1 is "cold-ish" only: the OS file cache was
+  not cleared before it, so this is not a controlled cold-boot measurement.
+- Physical sleep/resume, native tray menu interaction, side-by-side Task Manager
+  capture, CI and network capture remain manual/open. Measurements are
+  unelevated; logical I/O counters are not physical disk writes.
+
+---
+
 ## 4. Bugs and corrections
 
 | Item | Correction |
@@ -773,6 +916,10 @@ a candidate for collapsing or virtualising the off-screen process section.
 | Process history could grow with every PID ever seen | Retain only current shortlist keys; CPU baseline map bounded to returned rows |
 | Process sampler could be mistaken for a UI-thread cost | Independent 5 s thread, no queue, no SQLite, joined on Quit |
 | Foreground memory rose with the new panel | Recorded as 235–270 MB versus 198–214 MB; no budget changed |
+| Process panel mounted off-screen at all times | Conditional mount behind a live summary; default tree p95 257.9 → 200.8 MB (§3.6) |
+| First dashboard poll waited a full 2 s presentation tick for sample one | 150 ms retry (max 20) until `latest` is non-null; data-ready 3.1 s → ~1.6 s (§3.6) |
+| System startup enumerated every process via `System::new_all()` | Fill only CPU list/RAM for the system collector; process work stays in its own adapter (§3.6) |
+| Process p95 was published from a 20-pass sample containing a cold second pass | 120-pass churn probe: p95 18.1 ms, max 27.4 ms; the 62.8 ms transient is preserved as history (§3.6) |
 | Quit harness sampled WebView2 survivors in the same instant as host exit | Wait up to 10 s for zero; final smoke then passed with 0 survivors (529 ms Quit) |
 
 ---
@@ -781,9 +928,9 @@ a candidate for collapsing or virtualising the off-screen process section.
 
 | Item | Why it blocks | Recommendation |
 |---|---|---|
-| Remaining Phase 1 | This process-investigation slice is the only authorised increment | Review this increment; then authorise notifications/CI/soak |
-| Notifications and CI | Not implemented; criteria 13–15 remain partial | Next bounded slice, with the 2 s foreground baseline and memory regression tracked |
-| Foreground tree-memory regression | 235–270 MB with the panel versus 198–214 MB; no foreground memory gate exists | Collapse/virtualise the off-screen process section and re-measure before adding a gate |
+| Remaining Phase 1 | This foreground-efficiency slice is the only authorised increment | Review this increment; then authorise notifications/CI/soak |
+| Notifications and CI | Not implemented; criteria 13–15 remain partial | Next bounded slice, with the 2 s foreground baseline tracked |
+| Panel-open memory | 279.7 MB p95 when the Memory Investigator is explicitly opened; no foreground memory budget exists | Decide whether an on-demand investigation view needs a gate before adding one |
 | Physical sleep/resume and physical tray interaction | Not safely automatable here | Manual acceptance before claiming those paths |
 | Phase 3 write path | Requires separate approval | Approve the snooze action when reached |
 | Phase 4 sensors | Optional sidecar, MPL obligations, possible elevation | Decide at Phase 4 |
@@ -803,10 +950,14 @@ a candidate for collapsing or virtualising the off-screen process section.
   metadata is immutable per revision, but no historical data is discarded.
 - Batch p95 is sub-millisecond, but isolated host/Defender outliers of 16–27 ms
   occurred during the 24 h fill; they are reported, not averaged away.
-- Foreground median was 1.703 % before the storage work, 1.869 % after it and
-  **1.892 %** with the process panel; CPU is not meaningfully worse. Tree private
-  memory moved from 198–214 MB to **235–270 MB**, a recorded regression that
-  needs the off-screen panel collapsed/virtualised before a memory gate exists.
+- Foreground default tree private memory is **200.8 MB p95** with the Memory
+  Investigator collapsed; opening it on demand costs **279.7 MB**. The panel is
+  no longer mounted off-screen. Five and thirty open/close cycles both moved the
+  tree by about **+7 MB**, a one-time allocator plateau rather than continuous
+  growth. No foreground memory gate exists yet.
+- "First data ready" is **1.55–1.76 s** (window 0.42–0.63 s, tray ready
+  0.34–0.49 s). The 1.5 s target in ARCHITECTURE is startup-to-tray and passes;
+  no data-ready budget has been invented or silently substituted.
 - Physical disk writes were not measured. Process write counters are logical I/O
   (including IPC); database file sizes and WAL growth are the storage evidence.
 - Process history is memory-only and resets at gaps/restart; 157–158 protected

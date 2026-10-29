@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use doctor_core::{CpuMetrics, DiskMetrics, MemoryMetrics, MetricSample, PlatformInfo};
-use sysinfo::{Disks, System};
+use sysinfo::{CpuRefreshKind, Disks, System};
 
 /// Volume capacity is a slow-moving fact, and enumerating volumes is the most
 /// expensive part of a tick — on Windows an unreachable mapped network share can
@@ -34,12 +34,17 @@ pub struct SysCollector {
 }
 
 impl SysCollector {
-    /// `System::new_all()` is called exactly once per monitor session. It is the
-    /// most expensive call we make (it enumerates CPUs and processes); it also
-    /// gives the collector the initial CPU baseline it needs.
+    /// Called once per monitor session. Deliberately not `new_all()`: the
+    /// diagnostic core needs only CPU and RAM, and `new_all()` additionally
+    /// enumerates every process (a blocking Win32 walk) even though the separate
+    /// process collector owns that work. Populate the CPU list, take the first
+    /// usage baseline, and read memory; the sampling loop waits one interval
+    /// before its first collection, so the baseline has time to mature.
     pub fn new() -> Self {
-        let mut system = System::new_all();
+        let mut system = System::new();
+        system.refresh_cpu_list(CpuRefreshKind::everything());
         system.refresh_cpu_usage();
+        system.refresh_memory();
         Self {
             system,
             disks: Disks::new_with_refreshed_list(),
@@ -197,6 +202,17 @@ fn clamp_pct(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_initialises_cpu_and_memory() {
+        // Regression for the startup path: the system collector must work from
+        // an empty `System`, not require `System::new_all()`, which would
+        // enumerate every process a second time.
+        let collector = SysCollector::new();
+        let info = collector.platform_info();
+        assert!(info.core_count > 0, "CPU list must be populated");
+        assert!(info.total_memory_bytes > 0, "RAM must be populated");
+    }
 
     #[test]
     fn cpu_percentages_are_finite_and_bounded() {

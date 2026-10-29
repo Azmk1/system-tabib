@@ -8,4 +8,4 @@ mod collector;
 mod processes;
 
 pub use collector::{DISK_REFRESH_INTERVAL, SysCollector, now_ms};
-pub use processes::PlatformProcessCollector;
+pub use processes::{PlatformProcessCollector, ProcessTimings};

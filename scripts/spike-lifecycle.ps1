@@ -62,6 +62,7 @@ try {
     if (-not $processReady) { $failures.Add('process sampler did not publish a first collection') }
     $processUi = $null
     if ($processReady) {
+        $null = & node (Join-Path $PSScriptRoot 'spike-cdp.mjs') --port $Port --action openProcess 2>$null
         Start-Sleep -Seconds 1
         try {
             $processUi = (& node (Join-Path $PSScriptRoot 'spike-cdp.mjs') --port $Port --action status 2>&1) | ConvertFrom-Json

@@ -10,8 +10,9 @@
 //! deliberately absent. The env-gated status file is measurement tooling, not
 //! product code, and is marked `spike:` below.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use doctor_core::{
     DashboardState, MonitorConfig, MonitorHandle, ProcessDashboard, ProcessMonitorConfig,
@@ -320,7 +321,34 @@ fn now_ms() -> u64 {
         .map_or(0, |duration| duration.as_millis() as u64)
 }
 
+/// `spike:` opt-in startup trace. The file records microseconds since `run()`
+/// began; it is absent unless `SYSTEM_DOCTOR_STARTUP_TRACE` names a path. The
+/// first line is the moment Tauri's builder was constructed, so external
+/// harnesses can subtract process creation and page render from the total.
+fn startup_trace_path() -> Option<PathBuf> {
+    std::env::var_os("SYSTEM_DOCTOR_STARTUP_TRACE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+fn mark_startup(trace: &Option<PathBuf>, stage: &str, started: Instant) {
+    let Some(path) = trace else { return };
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{stage}\t{}", started.elapsed().as_micros());
+    }
+}
+
 pub fn run() {
+    let startup_trace = startup_trace_path();
+    if let Some(path) = &startup_trace {
+        let _ = std::fs::write(path, "# stage\tmicros_since_run_start\n");
+    }
+    let startup_start = Instant::now();
     let app = tauri::Builder::default()
         // Must be registered before other plugins; a second launch focuses the
         // existing tray process instead of starting a second sampler.
@@ -339,10 +367,11 @@ pub fn run() {
             set_sampling_interval,
             quit_app
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
 
             let (store, opened) = start(default_db_path(), StoreConfig::default());
+            mark_startup(&startup_trace, "store_ready", startup_start);
             match &opened {
                 Ok(open) => {
                     if let Some(backup) = &open.recovered_from {
@@ -370,6 +399,7 @@ pub fn run() {
                 collector,
                 Some(observer),
             );
+            mark_startup(&startup_trace, "system_monitor_ready", startup_start);
             let process_started = ProcessMonitorHandle::start(
                 ProcessMonitorConfig {
                     logical_cores: core_count as u32,
@@ -377,6 +407,7 @@ pub fn run() {
                 },
                 PlatformProcessCollector::new(core_count),
             );
+            mark_startup(&startup_trace, "process_monitor_ready", startup_start);
             {
                 let state = app.state::<AppState>();
                 *state.lock_store() = Some(store);
@@ -409,12 +440,14 @@ pub fn run() {
                 // losing background mode, so say so loudly.
                 eprintln!("system-doctor: tray unavailable: {error}");
             }
+            mark_startup(&startup_trace, "tray_ready", startup_start);
 
             start_spike_status(&handle);
 
             if let Err(error) = show_dashboard(&handle) {
                 eprintln!("system-doctor: could not create dashboard: {error}");
             }
+            mark_startup(&startup_trace, "dashboard_window_built", startup_start);
             Ok(())
         })
         .on_window_event(|window, event| {

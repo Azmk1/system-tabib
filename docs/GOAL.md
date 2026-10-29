@@ -62,10 +62,19 @@ physical/available, process working sets, private commit, cache, kernel and
 commit, and explicitly refuses to add incompatible counters. Two deterministic
 rules surface sustained full-core CPU and private-commit growth as candidates,
 never as proof of a leak. Background cost is **0.294 % one core / 13.47 MB**,
-with zero process persistence; the process pass is 10.7 ms median but **62.8 ms
-p95 missed the 50 ms target** on one host outlier. Foreground median is
-**1.892 %** CPU but tree memory rose to **235–270 MB**, a recorded regression
-(`PROGRESS.md` §3.5).
+with zero process persistence; the original process probe reported 10.7 ms
+median but 62.8 ms p95 on one host outlier (`PROGRESS.md` §3.5).
+
+**Phase 1 foreground efficiency increment (complete):** the Memory Investigator
+is mounted only when opened. Default foreground tree-private memory is
+**200.8 MB p95** versus 241.4 MB when the panel was always mounted; opening it
+on demand costs 279.7 MB. A 150 ms retry feeds the first dashboard sample instead
+of waiting the full 2 s presentation tick, and the system collector no longer
+enumerates every process on startup. A 120-pass release probe with process churn
+measured the process pass at **18.1 ms p95 / 27.4 ms max**, replacing the earlier
+single-transient p95. Startup to the window is 416–632 ms and tray-ready is
+341–491 ms; the un-budgeted first-data readiness is 1.55–1.76 s
+(`PROGRESS.md` §3.6).
 
 Remaining Phase 1 — notifications, CI and the runtime network check — is not
 authorised. D2/D5/D6 were approved after the spike
@@ -128,10 +137,9 @@ not evidence.
 
 ## Next approved action
 
-**Review the process-investigation increment.** The storage gate passes without
-changing the budget; process collection, honest memory accounting, gap-aware
-process rules and the Memory Investigator are in place. The next slice can add
-notifications, CI and a longer soak, and should address the recorded foreground
-tree-memory regression; it must not start security auditing or remediation.
-Phase 3 (first write action) requires a separate approval before any mutation
-code is merged.
+**Review the foreground efficiency increment.** The default foreground tree is
+now 200.8 MB p95; the explicit investigation view still costs 279.7 MB and has
+no gate. The next slice can add notifications, CI and a longer soak, and must
+decide whether the on-demand view needs a memory budget. It must not start
+security auditing or remediation. Phase 3 (first write action) requires a
+separate approval before any mutation code is merged.

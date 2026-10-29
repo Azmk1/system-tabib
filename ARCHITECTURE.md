@@ -821,15 +821,26 @@ physical SSD-write measurement.
 **Process investigation measurement (2026-10-27, process build):** background over
 303.3 s with the process sampler running: **0.294 % of one core / 0.0245 % of
 total**, **13.47 MB private p95**, 0 WebView2, 321 new system samples, 8 process
-rows rendered. That is **+0.258 pp** one-core versus the storage baseline, still
-3.4× under the 1 % budget. A release probe measured a **10.7 ms median process
-pass** over 20 passes, but **p95 62.8 ms missed the 50 ms process-pass target**
-because of one host outlier (29.4 ms without it). Foreground over three 121 s runs: **1.892 % median** one core (1.631–2.420 %),
-all under 3 %, versus the **1.869 %** prior median; host private 12.86–12.94 MB.
-Tree private was **235.1–269.9 MB** versus 197.7–213.7 MB: foreground CPU did not
-meaningfully regress, but the larger panel is a **recorded tree-memory regression**
-and needs a follow-up (collapse/virtualise the off-screen process section) before
-memory becomes a foreground gate.
+rows rendered. A release probe originally measured a **10.7 ms median process
+pass** over 20 passes, with **p95 62.8 ms** from one cold transient; that result
+is preserved in §17.5 and was superseded, not deleted.
+
+**Foreground efficiency measurement (2026-10-28, final release build):**
+background over **302.6 s**: **0.289 % one core / 0.0241 % total**, **11.58 MB
+private p95**, 0 WebView2, main DB file unchanged at 528,384 B, WAL 391,432 B.
+Process collection over **120 release passes with process churn**: p50 11.68 ms,
+**p95 18.06 ms**, p99 20.78 ms, max 27.41 ms; enumeration is the dominant stage
+(p95 13.70 ms), open 1.53 ms, CPU 0.46 ms, memory 0.94 ms. Foreground over two
+matched 120 s runs: **2.137 % one core / 0.1781 % total** with the panel collapsed
+and **2.035 % / 0.1696 %** with it open, both under 3 %. Tree private p95 is
+**200.77 MB collapsed** and **279.67 MB open**, versus 235–270 MB when the panel
+was always mounted. The panel is now conditionally mounted behind a compact live
+summary; opening it on demand is the remaining memory trade-off, and no
+foreground memory gate was invented. Startup across six launches: window
+416–632 ms, tray-ready 341–491 ms, first data 1,548–1,760 ms. One data-ready miss
+against a hypothetical 1.5 s target is reported as an observation; the recorded
+startup-to-tray target passes and was not changed. Full evidence:
+[`docs/PROGRESS.md`](docs/PROGRESS.md) §3.6.
 
 ---
 
@@ -1030,18 +1041,21 @@ the 3 % CPU budget, but both increases are published. Full evidence:
 |---|---|
 | Process adapter | native Win32; 5 s independent cadence; 512-row/12-point bounds |
 | Real process rows | 354–359 enumerated, 185–201 readable, 157–158 protected; 8 shown / 12–14 tracked |
-| Process pass (release probe, 20 passes) | **10.7 ms median**; **p95 62.8 ms — miss vs 50 ms**, one host outlier; 29.4 ms without it |
-| App-observed pass | 9.99–14.12 ms last; no UI-thread collection |
-| Background, 303.3 s | **0.294 % one core / 0.0245 % total**; **13.47 MB private p95**; 0 WebView2; 321 new system samples |
-| Background delta vs storage baseline | +0.258 pp CPU, +1.07 MB private; 3.4× under the 1 % CPU budget |
-| Foreground, three 121 s runs | **1.892 % median** (1.631–2.420 %), all under 3 %; host private 12.86–12.94 MB |
-| Foreground tree memory | **235–270 MB** versus 198–214 MB prior: recorded regression, no budget rewritten |
-| Storage effect | process data is memory-only; main file unchanged, WAL growth was system telemetry only |
-| Tests | **87 passed, 0 failed**; clippy/fmt/typecheck/build clean |
-| Lifecycle | 20/20; process rows 8, collections 1 → 4 while closed; Quit 519 ms/exit 0 |
+| Process pass (original release probe, 20 passes) | **10.7 ms median**; **p95 62.8 ms** from one cold transient; preserved as history |
+| Process pass (final probe, 120 passes with churn) | **11.68 ms p50 / 18.06 ms p95 / 20.78 ms p99 / 27.41 ms max** — target met |
+| App-observed pass | 9.20–11.15 ms last; no UI-thread collection |
+| Background, 303.3 s (process build) | **0.294 % one core / 0.0245 % total**; **13.47 MB private p95**; 0 WebView2 |
+| Background, 302.6 s (final build) | **0.289 % one core / 0.0241 % total**; **11.58 MB private p95**; 0 WebView2 |
+| Foreground, 120 s final | **2.137 % / 200.77 MB p95** panel collapsed; **2.035 % / 279.67 MB** open; all under 3 % CPU |
+| Foreground tree memory | Default **200.77 MB**, open **279.67 MB**, versus 235–270 MB always-mounted; no budget rewritten |
+| Startup, six launches | Window 416–632 ms; tray-ready 341–491 ms; first data 1,548–1,760 ms |
+| Storage effect | process data is memory-only; main file unchanged at 528,384 B, WAL 391,432 B |
+| Tests | **89 passed, 0 failed**; clippy/fmt/typecheck/build clean |
+| Lifecycle | 20/20; 8 UI rows, 14 tracked; Quit 561 ms/exit 0; no survivors |
 
-The CPU budget is met with room. The process-pass p95 target is a **recorded miss**
-(62.8 ms versus 50 ms) driven by one host outlier; it did not move average
-background CPU, but it is not averaged away. The other open question is
-**foreground tree memory**; the next increment should collapse or virtualise the
-off-screen panel and re-measure before a foreground memory gate is added. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.5.
+The CPU and process-pass p95 targets are met on the final build. The 62.8 ms
+value was a cold second-pass transient in a 20-sample run; the 120-pass churn
+probe supersedes it while preserving the original result. **Default foreground
+tree memory is 200.8 MB**, down from the always-mounted 241.4 MB median; the
+explicit investigation view still costs 279.7 MB and has no gate. Full evidence:
+[`docs/PROGRESS.md`](docs/PROGRESS.md) §3.6.

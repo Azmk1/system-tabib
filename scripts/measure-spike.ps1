@@ -4,7 +4,8 @@ param(
     [int]$Seconds = 600,
     [int]$Warmup = 15,
     [int]$Port = 9224,
-    [string]$Out = ''
+    [string]$Out = '',
+    [switch]$OpenProcess
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,6 +100,10 @@ try {
     if (-not $windowUp) { throw 'dashboard window did not appear' }
 
     Start-Sleep -Seconds 5
+    if ($OpenProcess) {
+        $null = & node (Join-Path $PSScriptRoot 'spike-cdp.mjs') --port $Port --action openProcess 2>$null
+        Start-Sleep -Seconds 1
+    }
     $samplesBefore = Get-EngineSamples -DevToolsPort $Port
 
     if ($Mode -eq 'background') {
@@ -217,7 +222,11 @@ try {
     }
 
     $processUi = $null
+    # Open the conditional process view only to verify that it renders; the
+    # measured window above ran with the compact summary, as a user would see it.
     try {
+        $null = & node (Join-Path $PSScriptRoot 'spike-cdp.mjs') --port $Port --action openProcess 2>$null
+        Start-Sleep -Seconds 1
         $processUi = (& node (Join-Path $PSScriptRoot 'spike-cdp.mjs') --port $Port --action status 2>$null) | ConvertFrom-Json
     } catch {
         $processUi = $null
