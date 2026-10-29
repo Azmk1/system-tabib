@@ -22,18 +22,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(debug_assertions)]
+use doctor_core::{Confidence, Evidence, Finding, Severity};
 use doctor_core::{
-    DashboardState, MonitorConfig, MonitorHandle, ProcessDashboard, ProcessMonitorConfig,
-    ProcessMonitorHandle, SampleObserver,
+    DashboardState, DiagnosticReport, MonitorConfig, MonitorHandle, NotificationDashboard,
+    ProcessDashboard, ProcessMonitorConfig, ProcessMonitorHandle, ReportObserver, SampleObserver,
 };
 use doctor_platform::{PlatformProcessCollector, SysCollector};
 use doctor_store::{StoreConfig, StoreHandle, StoreState, StoreStatus, default_db_path, start};
+use notifications::{NotificationService, default_state_path};
 use serde::Serialize;
 use tauri::{
     AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+
+mod notifications;
 
 /// Either a running monitor or the reason it could not start.
 struct MonitorSlot {
@@ -68,6 +73,7 @@ struct AppState {
     monitor: Mutex<MonitorSlot>,
     processes: Mutex<ProcessSlot>,
     store: Mutex<Option<StoreHandle>>,
+    notifications: Mutex<Option<Arc<NotificationService>>>,
 }
 
 impl AppState {
@@ -88,6 +94,12 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn lock_notifications(&self) -> std::sync::MutexGuard<'_, Option<Arc<NotificationService>>> {
+        self.notifications
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 #[derive(Serialize)]
@@ -96,6 +108,7 @@ struct DashboardPayload {
     state: DashboardState,
     store: StoreStatus,
     processes: ProcessDashboard,
+    notifications: NotificationDashboard,
 }
 
 #[tauri::command]
@@ -123,6 +136,13 @@ fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, S
                     .unwrap_or_else(|| "the process sampler is not running".into()),
             ),
         }
+    };
+
+    let notifications = match state.lock_notifications().as_ref() {
+        Some(service) => service.dashboard(),
+        None => NotificationDashboard::unavailable(
+            "the notification service is not running; monitoring continues",
+        ),
     };
 
     // Snapshot only: the writer thread owns the connection, so this command
@@ -166,7 +186,44 @@ fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, S
         },
         store,
         processes,
+        notifications,
     })
+}
+
+#[tauri::command]
+fn set_notifications_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<NotificationDashboard, String> {
+    let service = state
+        .lock_notifications()
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| "the notification service is not running".to_string())?;
+    service.set_enabled(enabled)
+}
+
+#[tauri::command]
+fn snooze_notifications(
+    minutes: u64,
+    state: State<'_, AppState>,
+) -> Result<NotificationDashboard, String> {
+    let service = state
+        .lock_notifications()
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| "the notification service is not running".to_string())?;
+    service.snooze(minutes)
+}
+
+#[tauri::command]
+fn resume_notifications(state: State<'_, AppState>) -> Result<NotificationDashboard, String> {
+    let service = state
+        .lock_notifications()
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| "the notification service is not running".to_string())?;
+    service.resume()
 }
 
 #[tauri::command]
@@ -301,8 +358,19 @@ fn start_spike_status(app: &AppHandle) {
                         })
                     })
                     .unwrap_or_else(|| "null".into());
+                let notification_json = handle
+                    .try_state::<AppState>()
+                    .and_then(|state| {
+                        state
+                            .lock_notifications()
+                            .as_ref()
+                            .and_then(|service| {
+                                serde_json::to_string(&service.dashboard()).ok()
+                            })
+                    })
+                    .unwrap_or_else(|| "null".into());
                 let body = format!(
-                    "{{\"pid\":{},\"samples\":{},\"uptimeMs\":{},\"avgTickMicros\":{},\"peakTickMicros\":{},\"windowOpen\":{},\"atMs\":{},\"store\":{},\"processes\":{}}}\n",
+                    "{{\"pid\":{},\"samples\":{},\"uptimeMs\":{},\"avgTickMicros\":{},\"peakTickMicros\":{},\"windowOpen\":{},\"atMs\":{},\"store\":{},\"processes\":{},\"notifications\":{}}}\n",
                     std::process::id(),
                     samples,
                     uptime_ms,
@@ -311,7 +379,8 @@ fn start_spike_status(app: &AppHandle) {
                     handle.get_webview_window("main").is_some(),
                     now_ms(),
                     store_json,
-                    process_json
+                    process_json,
+                    notification_json
                 );
                 if let Err(error) = std::fs::write(&path, body) {
                     eprintln!("system-doctor: spike status write failed: {error}");
@@ -323,10 +392,38 @@ fn start_spike_status(app: &AppHandle) {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+/// Debug-only harness for the real Windows toast boundary. It goes through the
+/// same policy and service as a finding, but uses a unique temporary state file
+/// so an acceptance probe cannot consume a user's cooldown or rate limit.
+#[cfg(debug_assertions)]
+fn notification_probe_report() -> DiagnosticReport {
+    DiagnosticReport::from_findings(
+        now_ms(),
+        20,
+        20_000,
+        3,
+        vec![Finding {
+            rule_id: "cpu.sustained_high".into(),
+            severity: Severity::Critical,
+            confidence: Confidence::High,
+            title: "System Doctor probe".into(),
+            summary: "Acceptance probe: the critical notification path was reached.".into(),
+            evidence: vec![
+                Evidence::new("CPU busy time", 99.0, "%", 95.0, ">=")
+                    .with_source("notification probe")
+                    .over_window(15_000),
+            ],
+            limitations: vec!["This is a synthetic probe, not a measured condition.".into()],
+            recommendation: "No action: this toast is an acceptance check.".into(),
+            direct_measurement: false,
+        }],
+    )
 }
 
 /// `spike:` opt-in startup trace. The file records microseconds since `run()`
@@ -365,14 +462,19 @@ pub fn run() {
                 eprintln!("system-doctor: could not focus dashboard: {error}");
             }
         }))
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             monitor: Mutex::new(MonitorSlot::stopped()),
             processes: Mutex::new(ProcessSlot::stopped()),
             store: Mutex::new(None),
+            notifications: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard_state,
             set_sampling_interval,
+            set_notifications_enabled,
+            snooze_notifications,
+            resume_notifications,
             quit_app
         ])
         .setup(move |app| {
@@ -400,12 +502,50 @@ pub fn run() {
             let observer: SampleObserver = Arc::new(move |sample, interval_ms| {
                 sender.enqueue(sample, interval_ms);
             });
+            let notification_probe = cfg!(debug_assertions)
+                && std::env::var_os("SYSTEM_DOCTOR_NOTIFICATION_PROBE").is_some();
+            let notification_path = if notification_probe {
+                std::env::temp_dir().join(format!(
+                    "system-doctor-notification-probe-{}-{}.json",
+                    std::process::id(),
+                    now_ms()
+                ))
+            } else {
+                default_state_path()
+            };
+            let notifications = match NotificationService::start(
+                app.handle().clone(),
+                notification_path,
+            ) {
+                Ok(service) => Some(service),
+                Err(error) => {
+                    eprintln!("system-doctor: notifications unavailable: {error}");
+                    None
+                }
+            };
+            mark_startup(&startup_trace, "notifications_ready", startup_start);
+            #[cfg(debug_assertions)]
+            if notification_probe {
+                eprintln!("system-doctor: notification acceptance probe queued");
+                if let Some(service) = &notifications {
+                    service.enqueue(notification_probe_report(), 1_000);
+                }
+            }
+            let report_observer: Option<ReportObserver> = notifications.as_ref().map(|service| {
+                let service = Arc::clone(service);
+                let observer: ReportObserver =
+                    Arc::new(move |report: &DiagnosticReport, interval_ms: u64| {
+                        service.enqueue(report.clone(), interval_ms);
+                    });
+                observer
+            });
             let collector = SysCollector::new_at_seq(starting_seq);
             let core_count = collector.platform_info().core_count;
-            let started = MonitorHandle::start_observed(
+            let started = MonitorHandle::start_observed_with_report(
                 MonitorConfig::default(),
                 collector,
                 Some(observer),
+                report_observer,
             );
             mark_startup(&startup_trace, "system_monitor_ready", startup_start);
             let process_started = ProcessMonitorHandle::start(
@@ -419,6 +559,7 @@ pub fn run() {
             {
                 let state = app.state::<AppState>();
                 *state.lock_store() = Some(store);
+                *state.lock_notifications() = notifications;
                 let mut slot = state.lock();
                 match started {
                     Ok(monitor) => {
@@ -501,6 +642,9 @@ pub fn run() {
                         monitor.shutdown();
                     }
                     slot.startup_error = Some("the process sampler has stopped".into());
+                }
+                if let Some(service) = state.lock_notifications().take() {
+                    service.shutdown();
                 }
                 if let Some(mut store) = state.lock_store().take() {
                     store.shutdown();

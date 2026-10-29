@@ -217,6 +217,49 @@ export interface ProcessDashboard {
   error: string | null;
 }
 
+export type NotificationPermission = 'granted' | 'denied' | 'unavailable';
+
+export type NotificationReason =
+  | 'notifications_disabled'
+  | 'not_critical'
+  | 'insufficient_evidence'
+  | 'stale_finding'
+  | 'cooldown_active'
+  | 'global_rate_limit'
+  | 'snoozed'
+  | 'duplicate_active'
+  | 'permission_unavailable'
+  | 'delivery_failed'
+  | 'submitted_to_windows';
+
+export interface NotificationDecision {
+  decidedAtMs: number;
+  ruleId: string;
+  key: string;
+  title: string;
+  severity: Severity;
+  reason: NotificationReason;
+  detail: string | null;
+}
+
+export interface NotificationDashboard {
+  enabled: boolean;
+  snoozedUntilMs: number | null;
+  permission: NotificationPermission;
+  cooldownMs: number;
+  globalLimit: number;
+  globalWindowMs: number;
+  decisions: NotificationDecision[];
+  evaluations: number;
+  lastEvaluationMicros: number;
+  peakEvaluationMicros: number;
+  submitted: number;
+  failed: number;
+  queueCapacity: number;
+  droppedReports: number;
+  detail: string | null;
+}
+
 export interface DashboardState {
   config: MonitorConfig;
   platform: PlatformInfo;
@@ -228,4 +271,5 @@ export interface DashboardState {
   engine: EngineInfo;
   store: StoreStatus;
   processes: ProcessDashboard;
+  notifications: NotificationDashboard;
 }

@@ -34,6 +34,11 @@ pub trait Collector: Send + 'static {
 /// never do I/O or take a lock held by the UI.
 pub type SampleObserver = Arc<dyn Fn(MetricSample, u64) + Send + Sync>;
 
+/// Optional report observer for event-driven consumers. It runs on the sampler
+/// thread after the shared state is updated, so an implementation must only
+/// enqueue and return. Notification delivery happens on another thread.
+pub type ReportObserver = Arc<dyn Fn(&DiagnosticReport, u64) + Send + Sync>;
+
 /// Provenance of the numbers, shown in the UI so the data source is never a
 /// mystery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,7 +210,7 @@ impl MonitorHandle {
     /// background. Returns an error instead of panicking if the thread cannot be
     /// created.
     pub fn start<C: Collector>(config: MonitorConfig, collector: C) -> Result<Self, String> {
-        Self::start_observed(config, collector, None)
+        Self::start_observed_with_report(config, collector, None, None)
     }
 
     /// Same as [`Self::start`], plus an optional observer called once per tick.
@@ -215,6 +220,17 @@ impl MonitorHandle {
         config: MonitorConfig,
         collector: C,
         observer: Option<SampleObserver>,
+    ) -> Result<Self, String> {
+        Self::start_observed_with_report(config, collector, observer, None)
+    }
+
+    /// Same as [`Self::start_observed`], plus an optional report observer for
+    /// event-driven consumers such as the notification policy.
+    pub fn start_observed_with_report<C: Collector>(
+        config: MonitorConfig,
+        collector: C,
+        observer: Option<SampleObserver>,
+        report_observer: Option<ReportObserver>,
     ) -> Result<Self, String> {
         let config = config.sanitized();
         let platform = collector.platform_info();
@@ -232,7 +248,13 @@ impl MonitorHandle {
         let sampler = thread::Builder::new()
             .name("doctor-sampler".into())
             .spawn(move || {
-                sampler_loop(collector, sampler_shared, sampler_control, observer);
+                sampler_loop(
+                    collector,
+                    sampler_shared,
+                    sampler_control,
+                    observer,
+                    report_observer,
+                );
             })
             .map_err(|e| format!("could not start sampler thread: {e}"))?;
 
@@ -300,6 +322,7 @@ fn sampler_loop<C: Collector>(
     shared: Arc<RwLock<Shared>>,
     control: Arc<Control>,
     observer: Option<SampleObserver>,
+    report_observer: Option<ReportObserver>,
 ) {
     let mut last_captured: Option<u64> = None;
     while control.wait_for_tick() {
@@ -330,8 +353,15 @@ fn sampler_loop<C: Collector>(
         state.history.push(sample);
         let report = rules::evaluate(state.history.samples());
         let (len, capacity) = (state.history.len(), state.history.capacity());
-        state.report = report;
+        state.report = report.clone();
         state.stats.record(micros, len, capacity);
+        drop(state);
+
+        // Outside the lock: a slow consumer must never delay the dashboard, and
+        // the notification path only enqueues a report.
+        if let Some(observer) = report_observer.as_ref() {
+            observer(&report, interval_ms);
+        }
     }
 }
 
@@ -468,6 +498,30 @@ mod tests {
             "the sampler must mark the jump: {seen:?}"
         );
         assert!(seen.iter().all(|(sample, _)| sample.interval_ms == 500));
+    }
+
+    #[test]
+    fn report_observer_receives_evaluated_reports_after_the_lock_is_released() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&seen);
+        let report_observer: ReportObserver = Arc::new(move |report, interval_ms| {
+            assert_eq!(interval_ms, 500);
+            assert!(report.generated_at_ms > 0);
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut monitor = MonitorHandle::start_observed_with_report(
+            MonitorConfig {
+                interval_ms: 500,
+                ..MonitorConfig::default()
+            },
+            TestCollector::default(),
+            None,
+            Some(report_observer),
+        )
+        .expect("monitor");
+        thread::sleep(Duration::from_millis(1_400));
+        monitor.shutdown();
+        assert!(seen.load(Ordering::Relaxed) >= 2);
     }
 
     #[test]

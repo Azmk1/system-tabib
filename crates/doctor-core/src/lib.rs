@@ -21,6 +21,7 @@ pub mod diagnosis;
 pub mod fixtures;
 pub mod history;
 pub mod metrics;
+pub mod notifications;
 pub mod process_rules;
 pub mod processes;
 pub mod rules;
@@ -33,6 +34,12 @@ pub use diagnosis::{
 pub use metrics::{
     CpuMetrics, DiskMetrics, HistoryPoint, MemoryMetrics, MetricSample, PlatformInfo,
 };
+pub use notifications::{
+    EvaluationContext, GLOBAL_LIMIT, GLOBAL_WINDOW_MS, NotificationDashboard, NotificationDecision,
+    NotificationDelivery, NotificationPermission, NotificationPersisted, NotificationPolicy,
+    NotificationReason, NotificationRequest, NotificationRuntimeStats, NotificationSettings,
+    NotificationState, RULE_COOLDOWN_MS,
+};
 pub use processes::{
     MAX_COLLECTED_PROCESSES, PROCESS_HISTORY_POINTS, PROCESS_INTERVAL_MS, ProcessAccess,
     ProcessCollection, ProcessCollector, ProcessDashboard, ProcessEntry, ProcessHistoryPoint,
@@ -40,5 +47,6 @@ pub use processes::{
     SystemMemoryBreakdown,
 };
 pub use service::{
-    Collector, DashboardState, EngineInfo, MonitorHandle, SampleObserver, SamplerStats,
+    Collector, DashboardState, EngineInfo, MonitorHandle, ReportObserver, SampleObserver,
+    SamplerStats,
 };

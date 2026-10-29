@@ -3,13 +3,14 @@ import { useState } from 'react';
 import { LoadingState, OfflineState, TopBar } from './components/Chrome';
 import { EnginePanel, IntervalControl } from './components/Controls';
 import { FindingsPanel, StatusPanel } from './components/Diagnostics';
+import { NotificationPanel } from './components/Notifications';
 import { ProcessPanel } from './components/Processes';
 import { CpuPanel, DiskPanel, MemoryPanel } from './components/Telemetry';
 import { useMonitor } from './hooks/useMonitor';
 import type { DashboardState } from './lib/types';
 
 export default function App() {
-  const { state, error, pending, changeInterval } = useMonitor();
+  const { state, error, pending, changeInterval, refresh } = useMonitor();
 
   return (
     <div className="app">
@@ -27,6 +28,7 @@ export default function App() {
           error={error}
           pending={pending}
           onChangeInterval={changeInterval}
+          onRefresh={refresh}
         />
       )}
 
@@ -43,9 +45,10 @@ interface DashboardProps {
   error: string | null;
   pending: boolean;
   onChangeInterval: (ms: number) => void;
+  onRefresh: () => Promise<void>;
 }
 
-function Dashboard({ state, error, pending, onChangeInterval }: DashboardProps) {
+function Dashboard({ state, error, pending, onChangeInterval, onRefresh }: DashboardProps) {
   const { latest, history, report } = state;
 
   if (!latest) {
@@ -88,6 +91,7 @@ function Dashboard({ state, error, pending, onChangeInterval }: DashboardProps) 
             pending={pending}
             onChange={onChangeInterval}
           />
+          <NotificationPanel notifications={state.notifications} onRefresh={onRefresh} />
         </aside>
       </div>
 

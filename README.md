@@ -7,7 +7,7 @@ No accounts. No cloud. No telemetry. No AI. No network code.
 
 ## Status
 
-**Phase 0 — approved with revisions. Phase 1 process-investigation increment — complete.**
+**Phase 0 — approved with revisions. Phase 1 critical-notification increment — complete.**
 The design covers the tray-resident monitor, 24-hour local history,
 evidence-based diagnosis, security posture, and a consent-gated remediation
 pipeline. See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SAFETY.md`](SAFETY.md),
@@ -19,8 +19,9 @@ read-only process investigator, and a tray-resident lifecycle. Closing the
 dashboard destroys its WebView2 processes and keeps sampling; Quit stops it and
 flushes the store. The typed schema keeps **86,400 raw 1 Hz samples in 19.22
 MiB/day**, inside the 25 MiB target. Process data is memory-only and does not
-consume that budget. Notifications, security checks and remediation remain
-absent. `docs/PROGRESS.md` §2–3 tracks the evidence.
+consume that budget. Critical-only notifications are implemented with an
+explicit policy and decision log. Security checks and remediation remain absent.
+`docs/PROGRESS.md` §2–3 tracks the evidence.
 
 ## What works today
 
@@ -42,19 +43,27 @@ absent. `docs/PROGRESS.md` §2–3 tracks the evidence.
   system cache, kernel, commit, standby and compression limits are explained.
   Two bounded rules surface a process with sustained full-core CPU or growing
   private commit as a candidate for investigation, not a leak diagnosis.
-- Measured background cost with persistence and process sampling: **0.289 % of
-  one core, 11.58 MB private p95**, zero WebView2 processes. A 120-pass release
-  probe with process churn measured the process pass at **18.1 ms p95 / 27.4 ms
-  max**. Foreground tree memory is **200.8 MB p95** with the Memory Investigator
-  collapsed; opening it on demand costs 279.7 MB. Startup to the window is
-  416–632 ms; tray-ready is 341–491 ms.
+- **Critical notifications:** Rust-enforced critical/high-confidence/evidence
+  gate, 30-minute per-rule cooldown, five-per-hour global limit, active-finding
+  dedupe, local snooze, and a bounded "Why wasn't I notified?" decision log.
+  Delivery runs on its own thread behind a capacity-one report queue, requests no
+  sound, and records "submitted to Windows" rather than claiming it was seen.
+  A permission or delivery failure is visible instead of silently dropping.
+- Measured background cost with persistence, process sampling and notification
+  evaluation: **0.441 % of one core, 12.08 MB private p95**, zero WebView2
+  processes, **620 policy evaluations at 1 µs last / 23 µs peak, 0 queue drops**.
+  A 120-pass release probe with process churn measured the process pass at
+  **18.1 ms p95 / 27.4 ms max**. Foreground tree memory is **200.8 MB p95** with
+  the Memory Investigator collapsed; opening it on demand costs 279.7 MB.
+  Startup to the window is 415–506 ms; first data is 1.53–1.77 s.
 - Store latency 356–361 µs p50 / 468–598 µs p95 per 32-row batch; queue 64,
   zero dropped in the instrumented run; raw history 233.29 B/row. The
   foreground panel is mounted only when opened; five and thirty navigation
   cycles both added about 7 MB once, not growing with use.
 
-Still missing: notifications, security checks and any remediation. Process
-investigation is read-only; it never terminates or limits a process.
+Still missing: security checks and any remediation. Process investigation is
+read-only and notification delivery only submits local toasts; the app never
+terminates or limits a process.
 
 ## What it will do
 
@@ -117,6 +126,7 @@ powershell -File scripts/measure-app.ps1 -Seconds 20         # process tree CPU 
 powershell -File scripts/spike-lifecycle.ps1 -Cycles 20      # close / reopen / quit
 powershell -File scripts/measure-spike.ps1 -Mode background  # 10-min closed-window budget
 node scripts/inspect-webview.mjs --port 9223                 # DOM + screenshot of a live app
+powershell -File scripts/verify-notification.ps1             # real Windows toast history
 ```
 
 The spike harness needs the release binary and drives the app through WebView2
@@ -137,20 +147,21 @@ scripts/                  build, inspection and measurement tooling
 
 | Metric | Background (window closed) | Foreground (window open, 2 s UI) |
 |---|---|---|
-| CPU, one core | **0.036 %** | 1.869 % median (1.640–2.138 %) |
-| CPU, total system (12 threads) | 0.003 % | 0.156 % |
-| Private memory | **12.40 MB** | 12.15–12.71 MB host / 197.7–213.7 MB tree |
-| Write I/O | ~111.6 MB/day logical process writes | IPC + SQLite; not a disk budget |
+| CPU, one core | **0.441 %** | 1.869 % median (1.640–2.138 %) |
+| CPU, total system (12 threads) | 0.0367 % | 0.156 % |
+| Private memory | **12.08 MB p95** | 12.15–12.71 MB host / 197.7–213.7 MB tree |
+| Write I/O | ~142 MB/day logical process writes | IPC + SQLite; not a disk budget |
 | WebView2 processes | **0** | 6 |
+| Notification policy | 620 evaluations; 1 µs last / 23 µs peak; 0 drops | — |
 | Store flush | 356–361 µs p50 / 468–598 µs p95 (32 rows) | 2.741 ms avg / 3.296 ms peak |
 | DB growth | 233.29 B/row → **19.22 MiB / 24 h** after checkpoint; 22.69 MiB in the measured pre-checkpoint main+WAL state | — |
 | Close → WebView2 gone | 402–771 ms (avg 444) | — |
 | Reopen | 615–654 ms (avg 634) | — |
 | Explicit Quit | 533 ms, exit 0 | — |
-| Binary | 4.4 MiB, frontend 79 kB gzipped | — |
+| Binary | 4.73 MiB, frontend 79 kB gzipped | — |
 
-Background measured over 605.9 s on the final binary; foreground over six 121 s
-runs at a 1 s sample interval on an i5-10500H, Balanced power plan. All foreground
+Background measured over 606.0 s on the final notification binary; foreground over
+six 121 s runs at a 1 s sample interval on an i5-10500H, Balanced power plan. All foreground
 runs pass the 3 % budget, but the median is **+0.166 pp above the prior 1.703 %**
 2 s baseline and tree private memory ranges rose 4.5–20.5 MB; that regression is
 published, not averaged away. The 24 h figure is a three-run synthetic fill with 12 cores and six volumes,

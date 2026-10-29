@@ -1,29 +1,31 @@
 # Progress
 
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 1 **reliability and acceptance gate complete,
+**Current milestone:** Phase 1 **critical-notification increment complete,
 awaiting review**. The tray-resident lifecycle, typed SQLite 24 h history,
 restart recovery, retention, hard caps, gap-split diagnostic windows, per-finding
 limitations, Windows process collection, honest memory accounting, the Memory
-Investigator and its on-demand mounting are implemented and tested. The
-canonical production build, five-column SQLite accounting, native tray path and
-lean Windows CI workflow are also in place. Notifications, security checks and
-the rest of Phase 1 remain out of scope.
+Investigator, on-demand mounting and critical-only notifications are implemented
+and tested. The canonical production build, five-column SQLite accounting,
+native tray path, Windows toast acceptance and lean Windows CI workflow are also
+in place. Security checks, remediation and the rest of Phase 1 remain out of
+scope.
 
 **Measured result:** the compact schema still keeps 24 h of 1 Hz raw samples at
 **20,156,416 B (19.22 MiB)** in the six-volume/12-core fill, below the 25 MiB
-target; main+WAL measured 22.69 MiB. The final acceptance run over **615.9 s**
-measured **0.289 % of one core / 0.0241 % of total**, **12.54 MB private p95**,
-no WebView2 processes, 627 samples, zero drops and 126 process passes. The
-process p95 target is met by the 120-pass probes (**16.0 / 16.8 ms p95**, maxima
-28.1 / 33.0 ms); one final endurance pass peaked at 488 ms and one first churn
-probe at 322 ms p95, both preserved as intermittent host/OS tails rather than
-p95 misses. Foreground tree memory is **195.8 MB p95** with the Memory
-Investigator collapsed and **252.6–260.9 MB** when opened on demand. Startup to
-the window is **418–512 ms**, tray-ready **357–380 ms**, and first data is
-1.55–1.69 s. Native tray Open/Quit passed 5/5, the clean lifecycle rerun had
-close 387–497 ms and Quit 542 ms with zero survivors, and 89 local tests plus
-typecheck, fmt, clippy and the production build pass. The previous 742 B/row,
+target; main+WAL measured 22.69 MiB. The final notification run over **606.0 s**
+measured **0.441 % of one core / 0.0367 % of total**, **12.08 MB private p95**,
+no WebView2 processes, 620 samples and **620 notification evaluations** at 1 µs
+last / 23 µs peak with **0 queue drops**. The previous acceptance run over 615.9 s
+measured 0.289 % / 12.54 MB; the +0.152 pp CPU and +0.50 MB memory are recorded
+as measured, not averaged away. The process p95 target is met by the 120-pass
+probes (**16.0 / 16.8 ms p95**, maxima 28.1 / 33.0 ms); the final endurance pass
+peaked at 27.07 ms. Foreground tree memory is **195.8 MB p95** with the Memory
+Investigator collapsed and **252.6–260.9 MB** when opened on demand. Six-launch
+startup is **415–506 ms** to window and **1.53–1.77 s** to first data; the 998 ms
+endurance first launch is retained as an outlier. Native tray Open/Quit passed
+(58 ms / 650 ms, exit 0, zero survivors), and **110 local tests** plus typecheck,
+fmt, clippy and the canonical production build pass. The previous 742 B/row,
 62.8 ms and dev-server build results are preserved as history in §3.3, §3.5 and
 §3.6, not tuned away.
 
@@ -86,10 +88,11 @@ Key sources: [Tauri tray](https://v2.tauri.app/learn/system-tray/) ·
 ## 2. Phase 1 — status
 
 Criterion 0 is the authorised spike; the store/platform increment added 8–10; the
-storage/gap increment added the storage gate, gap splitting and limitations; this
-increment adds real process rows, memory accounting, process rules, the Memory
-Investigator and source labels. Notifications, security work and network capture
-remain outside it. Criterion 7 still lacks a side-by-side Task Manager capture.
+storage/gap increment added the storage gate, gap splitting and limitations; the
+process increment added real process rows, memory accounting, process rules, the
+Memory Investigator and source labels; the notification increment completes 13.
+Security work and network capture remain outside it. Criterion 7 still lacks a
+side-by-side Task Manager capture.
 
 | # | Criterion | Status |
 |---|---|---|
@@ -98,19 +101,19 @@ remain outside it. Criterion 7 still lacks a side-by-side Task Manager capture.
 | 2 | Close destroys window; zero WebView2 children | **Verified in clean rerun** — 387–497 ms, 0 `msedgewebview2.exe`; one earlier cycle took 10.1 s (113 ms over the bound) and is recorded as a miss |
 | 3 | Sampling continues with the window closed | **Verified** — 627 samples and 126 process collections in the acceptance run; `windowOpen=false` |
 | 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 542–551 ms, exit code 0, 0 WebView2 processes |
-| 5 | Background CPU ≤ 1 % of one core | **Verified** — final acceptance 0.289 % one core / 0.0241 % total over 615.9 s |
-| 6 | Background private memory ≤ 100 MB | **Verified** — 12.54 MB p95 / 12.58 MB max over 615.9 s |
+| 5 | Background CPU ≤ 1 % of one core | **Verified** — notification run 0.441 % one core / 0.0367 % total over 606.0 s |
+| 6 | Background private memory ≤ 100 MB | **Verified** — 12.08 MB p95 / 12.20 MB max over 606.0 s |
 | 7 | Real CPU/RAM/disk/process readings match | **Partial** — real process rows verified; 185–201 readable / 157–158 inaccessible; no side-by-side Task Manager capture yet |
 | 8 | 24 h history survives restart; chart reads from the store | **Verified** — 712 rows / 98 chart points restored; integration tests |
 | 9 | Retention and hard caps | **Verified** — time boundary, 120 k row cap and 64 MiB page cap tested |
-| 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; 104–157 MB/day logical writes, not physical disk writes; process data is not persisted |
+| 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; 142 MB/day logical writes in the notification run, not physical disk writes; process and notification data are not in SQLite |
 | 11 | Spike, burst and sleep/resume gap never fire | **Verified in deterministic tests** — gap, restart-style jump and backwards clock reset the window; physical sleep/resume remains manual |
 | 12 | Evidence, window, confidence, limitations, source | **Verified** — every system and process evidence row carries an API source and is rendered in the dashboard |
-| 13 | Critical-only notifications, deduped | **No** — D5 approved, not implemented |
-| 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — Windows workflow committed; local equivalent clean (89 tests); hosted run pending |
+| 13 | Critical-only notifications, deduped | **Verified** — 16 core policy tests + 4 service tests; real Windows toast accepted and retained with silent audio; banner not visually confirmed (§3.8) |
+| 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — Windows workflow committed; local equivalent clean (110 tests); hosted run pending |
 | 15 | No runtime network connection | **Partial** — no network code; not captured on the wire |
 
-Count: **12 verified, 3 partial, 1 not started** (16 criteria). Criterion 7
+Count: **13 verified, 3 partial, 0 not started** (16 criteria). Criterion 7
 still lacks the Task Manager side-by-side comparison; 14 still lacks a hosted CI
 run; 15 still lacks a runtime network capture.
 
@@ -1085,6 +1088,183 @@ session. Side-by-side Task Manager capture remains unverified.
 
 ---
 
+## 3.8 Phase 1 critical-notification increment (2026-10-29)
+
+Authorised scope: critical-only notifications with a Rust policy, local snooze,
+permission/status display, a bounded "why wasn't I notified?" record, actual
+Windows delivery acceptance and resource measurement. No security audit, malware
+scan, cleanup, process termination, startup change or remediation was added.
+
+### Policy and persistence semantics
+
+`crates/doctor-core/src/notifications.rs` owns a deterministic policy with an
+injected wall clock, monotonic clock and permission state. It:
+
+- accepts only `critical` findings with `high` confidence, at least one evidence
+  row with a named source, stated limitations and a non-empty recommendation;
+- rejects `warming_up`/stale reports (older than 3 sampling intervals, minimum
+  5 s) and trend findings without the standard 6-sample/15 s contiguous window;
+  disk capacity remains a point-in-time direct measurement and does not invent a
+  sustained window;
+- keys dedupe by rule plus affected object (disk title); an active finding is
+  never re-submitted; a resolved-then-recurring finding must wait 30 minutes;
+- enforces the 30-minute per-rule cooldown both against persisted deliveries and
+  within one batch (two volumes from the same rule produce one toast);
+- enforces five deliveries per rolling hour globally, counting requests already
+  in the same batch;
+- returns one of `notifications_disabled`, `not_critical`,
+  `insufficient_evidence`, `stale_finding`, `cooldown_active`,
+  `global_rate_limit`, `snoozed`, `duplicate_active`, `permission_unavailable`,
+  `delivery_failed`, or `submitted_to_windows` for each decision.
+
+Runtime ages use the monotonic clock. The bounded `notifications.json` beside
+the database persists settings, wall timestamps, active keys and the last 32
+decisions. A restart cannot reset the five-per-hour limit or forget an active
+finding. A backwards wall clock is treated as "no time has passed" and
+suppresses; a forward jump combined with a monotonic clock does not remove a live
+cooldown. The file is not SQLite and is absent until a decision is written.
+
+### Delivery, evidence and UI
+
+- `doctor-core` emits each evaluated report through a `ReportObserver`; the
+  sampler's only work is `sync_channel(1).try_send(report.clone())` after releasing
+  the dashboard lock.
+- `src-tauri/src/notifications.rs` runs one `doctor-notifications` thread. It
+  evaluates the policy, invokes `tauri-plugin-notification` and records
+  `submitted_to_windows` only after the builder returns success. A delivery error
+  records `delivery_failed` and marks the finding active, preventing a retry
+  storm. The queue has capacity one, so a stalled notifier drops a report
+  snapshot, never a sample, and reports the drop.
+- The Tauri permission state is read once at service start. Denied/unavailable
+  produces an explicit decision and no submission. The requested sound is
+  `silent`; Windows' toast XML contains `<audio silent="true"/>`.
+- The dashboard's `Critical Notifications` panel shows armed/off, Windows
+  permission, snooze 15 m/1 h/4 h and Resume, the 30-minute/5-per-hour rule, and
+  the newest decisions. It says "Submitted to Windows"; the detail always says
+  "display not confirmed". The panel is part of the destroyable dashboard; no
+  notification state keeps WebView2 alive. Monitoring continues while snoozed.
+
+### Real Windows acceptance (manual, debug shell)
+
+`scripts/verify-notification.ps1` starts the debug shell with a synthetic
+high-confidence critical finding through the normal service, using a unique
+temporary policy file so the probe cannot consume the user's cooldown or rate
+limit. It then reads
+`Windows.UI.Notifications.ToastNotificationManager.History` and records the
+result. Final run **2026-10-29**:
+
+| Field | Result |
+|---|---|
+| History before / after | 6 / 7 |
+| New toasts | **1** |
+| Matching toasts before / after | 5 / 6 |
+| Matching title | `System Doctor probe` |
+| Body | acceptance summary + `Evidence: CPU busy time 99% >= 95% (source: notification probe)` |
+| Audio element | **`<audio silent="true"/>`** |
+| Conclusion | **submitted and retained by Windows** |
+
+UI Automation did **not** find the banner in a parallel 12 s search, and a known
+control PowerShell toast was also absent from UI Automation. The claim is
+therefore limited to Windows accepting and retaining the toast. The test app is
+an uninstalled debug build, so Windows uses the PowerShell AppUserModelID; Focus
+Assist or notification settings can suppress the visible banner. The production
+release was built and its UI inspected, but its probe path is debug-only.
+
+A CDP inspection of the debug UI with the probe visible returned 8 panels,
+`notificationPanelPresent=true`, one decision row and the exact text
+`Submitted to Windows 00:14 System Doctor probe submitted; Windows display not confirmed`.
+The release UI rendered the same panel with `ARMED`, permission `granted` and the
+empty-history explanation.
+
+### Tests
+
+`cargo test --workspace --all-targets`: **110 passed, 0 failed** — 70 core unit,
+2 core integration, 7 platform unit, 2 platform integration, 6 store unit,
+19 store integration, 4 shell unit. New coverage: severity gating, insufficient
+evidence, stale reports, active dedupe, resolved-then-recurring 30-minute
+cooldown, same-rule batch cooldown, five-per-hour limit and its restart
+invariant, snooze/resume, backward and forward clock jumps, denied/unavailable
+permission, delivery error recording, bounded decisions, multiple critical
+findings, queue overflow, shutdown with an in-flight delivery and process restart
+state. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`npm run typecheck` and `npm run build` are clean. The canonical
+`npm run build:release` produced a 4,962,304 B binary with the embedded frontend.
+
+### Ten-minute background endurance (release, window destroyed)
+
+Harness: `scripts/measure-spike.ps1 -Mode background -Seconds 600`; Windows 11
+build 26300, i5-10500H, 12 logical processors, Balanced power, unelevated.
+Start `2026-10-29T00:00:34-04:00`, end `00:10:40-04:00`, **606.0 s uninterrupted**.
+
+| Measurement | Result |
+|---|---|
+| Host CPU | **0.441 % one core / 0.0367 % total** (2.672 CPU-s) |
+| Host private p95 / max | **12.08 MB / 12.20 MB** |
+| Working set p95 | 34.64 MB |
+| WebView2 during measurement | **0** |
+| Logical process writes | **994,992 B / 606 s ≈ 141.9 MB/day** (not physical SSD writes) |
+| Notification evaluations | **620**; last **1 µs**, peak **23 µs** |
+| Notification queue | capacity 1; **0 dropped reports**, 0 submitted, 0 failed (no critical finding) |
+| SQLite main start / end | 864,256 / **864,256 B** |
+| SQLite WAL start / end | 0 / **885,832 B** |
+| SQLite SHM start / end | 32,768 / **32,768 B** |
+| Main + WAL | 864,256 → **1,750,088 B**; 1,428.8 B/sample is a pre-checkpoint WAL state, not a 24 h projection |
+| Store queue | pending 10 at end, peak 15 of 64, **0 dropped**, 0 clock-rejected |
+| Store flush | last 259 µs, average **355 µs**, peak **13,117 µs** |
+| Process collector | 124 passes, last **14.24 ms**, peak **27.07 ms**, 15 tracked; 10.39 ms after reopen |
+| System samples | 620 |
+| Dashboard reopen | 656 ms; process UI rendered 8 rows |
+| Startup in this launch | **998 ms** to window |
+
+CPU is **+0.152 pp above** the prior 0.289 % acceptance run (still far below the
+1 % budget); private memory is **+0.50 MB** above 11.58 MB. The notification
+thread contributes one evaluation per second and no delivery in this run, so the
+CPU delta is not attributed to a specific cause; the matched six-launch and
+write/queue figures are reported as measured. The binary grew from 4,680,192 B to
+4,962,304 B (+282,112 B) with the notification plugin.
+
+Storage: the notification feature adds no SQLite table, column or row. The main
+database was byte-identical at start/end; WAL growth is the existing telemetry
+writer's pre-checkpoint state. The existing 19.22 MiB/day post-checkpoint budget
+and 25 MiB cap are unchanged. `notifications.json` was absent because no critical
+finding produced a decision.
+
+### Startup and native lifecycle
+
+Six-launch probe (`scripts/measure-startup.ps1`): window **415–506 ms**, first
+data **1,533–1,766 ms** (warm median **1,547 ms**), no failures. Trace stage
+`notifications_ready` was **53.4–57.6 ms**, about 0.5 ms after `store_ready`; the
+notification service does not add a meaningful startup stage. The endurance
+launch's **998 ms** window appearance is retained as an outlier; it is within the
+1.5 s startup target but above the prior 416–632 ms window.
+
+Native tray (`scripts/tray-lifecycle.ps1`): both menu items present (`Open
+Dashboard`, `Quit System Doctor`), reopen **58 ms**, Quit **650 ms**, exit **0**,
+**0** WebView2 survivors, no failures. The previously reported process-pass
+27.07 ms peak is below the 50 ms target; the prior 488 ms outlier is not claimed
+fixed.
+
+### Remaining failures and uncertainty
+
+- No visual banner confirmation: Windows Action Center history proves acceptance
+  and retention, not that a banner was seen. UI Automation did not expose either
+the probe or a known control toast.
+- The uninstalled debug build is attributed to PowerShell by Windows. Production
+  installation/AppUserModelID registration is not part of this increment.
+- Windows permission is read once at service start; changing it later requires a
+  restart. Focus Assist/notification settings are not polled.
+- The notification state JSON write is a direct small-file write, not an atomic
+  replace; a crash during that write can reset policy state. The bound and the
+  normal restart path are tested.
+- No real telemetry critical finding occurred during the endurance run; delivery
+  was accepted through a synthetic probe that still ran the real policy and
+  delivery path. The production release's probe is compiled out.
+- Hosted CI, physical sleep/logoff, Task Manager capture and runtime network
+  capture remain open. Foreground tree memory and the process collector's long
+  tail retain their prior recorded status.
+
+---
+
 ## 4. Bugs and corrections
 
 | Item | Correction |
@@ -1112,10 +1292,15 @@ session. Side-by-side Task Manager capture remains unverified.
 | Process p95 was published from a 20-pass sample containing a cold second pass | 120-pass churn probe: p95 18.1 ms, max 27.4 ms; the 62.8 ms transient is preserved as history (§3.6) |
 | Quit harness sampled WebView2 survivors in the same instant as host exit | Wait up to 10 s for zero; final smoke then passed with 0 survivors (529 ms Quit) |
 | "Combined" SQLite total was actually main + WAL + SHM | 528,384 + 391,432 + 32,768 = 952,584 B; report columns separated in §3.7 and the budget is main + WAL |
+| ADR-022 said notification state resets on restart | Runtime uses monotonic time, bounded JSON persists wall timestamps and active keys; restart and clock-jump tests added (§3.8) |
+| Two volumes from one rule could both submit in one batch | Per-rule cooldown now also covers requests already in the current batch; regression test added (§3.8) |
+| A successful OS call could be mistaken for a visible toast | Decision and UI say `submitted_to_windows` / "display not confirmed"; Action Center history is separate evidence (§3.8) |
 | Plain `cargo build --release` produced a dev-server binary | Release-only `compile_error!` when `custom-protocol` is absent; canonical `npm run build:release` (§3.7) |
 | Tray Open/Quit had only been tested through equivalent functions | Native menu items clicked in 5/5 runs; one physical overflow right-click (§3.7) |
 | CI criterion was open | Lean Windows workflow added; local equivalent clean, hosted run pending (§3.7) |
 | Process latency probe first churn run reached 322 ms p95 | Preserved, not averaged; two later 120-pass runs were 16.0/16.8 ms p95 and the product run peaked at 27.3 ms (§3.7) |
+| Notification state was described as resetting on restart | Monotonic runtime + persisted wall timestamps/active keys; restart, cooldown and rate tests (§3.8) |
+| Two same-rule objects in one report could both submit | Per-rule cooldown covers the whole batch; regression test (§3.8) |
 
 ---
 
@@ -1123,8 +1308,9 @@ session. Side-by-side Task Manager capture remains unverified.
 
 | Item | Why it blocks | Recommendation |
 |---|---|---|
-| Remaining Phase 1 | This acceptance gate is the only authorised increment | Review §3.7; then authorise the notification milestone |
-| Notifications and hosted CI | Notification code is not implemented; CI has not executed on GitHub | Next bounded slice, with the 2 s foreground baseline tracked |
+| Remaining Phase 1 | The notification increment is the only newly authorised slice | Review §3.8; then choose adaptive sampling or the remaining acceptance items |
+| Hosted CI | CI has not executed on GitHub | Run the committed Windows workflow when a push is authorised |
+| Notification banner visibility | Action Center history proves acceptance, not a visible banner | Treat as manual OS acceptance; Focus Assist and app identity can suppress it |
 | Panel-open memory | 252.6–260.9 MB p95 when the Memory Investigator is explicitly opened; no foreground memory budget exists | Decide whether an on-demand investigation view needs a gate before adding one |
 | Physical sleep/resume and Windows logoff | Not safely automatable without disrupting the session | Run the manual procedure in §3.7 before claiming those paths |
 | Phase 3 write path | Requires separate approval | Approve the snooze action when reached |
@@ -1150,9 +1336,10 @@ session. Side-by-side Task Manager capture remains unverified.
   panel is no longer mounted off-screen. Thirty open/close cycles moved the tree
   by +8.96 MB once; 100 cycles moved it by +0.95 MB, a one-time allocator
   plateau rather than continuous growth. No foreground memory gate exists yet.
-- "First data ready" is **1.55–1.69 s** (window 0.42–0.51 s, tray ready
-  0.36–0.38 s). The 1.5 s target in ARCHITECTURE is startup-to-tray and passes;
-  no data-ready budget has been invented or silently substituted.
+- "First data ready" is **1.53–1.77 s** (window 0.415–0.506 s, tray ready
+  0.35–0.36 s). The 1.5 s target in ARCHITECTURE is startup-to-tray and passes;
+  no data-ready budget has been invented or silently substituted. One endurance
+  first launch showed the window at 998 ms; it is retained as an outlier.
 - One lifecycle teardown in twenty took 10.1 s (three more took 1.1–3.6 s) and
   one first-execution process probe measured 322 ms p95. Neither left an orphan
   nor reproduced on later runs; both remain unexplained and are not averaged
@@ -1161,9 +1348,11 @@ session. Side-by-side Task Manager capture remains unverified.
   (including IPC); database file sizes and WAL growth are the storage evidence.
 - Process history is memory-only and resets at gaps/restart; 157–158 protected
   processes are unavailable without elevation and are shown as null, not zero.
-- Notifications, security checks, remediation, autostart, hosted CI, network
-  capture and macOS/Linux remain absent. The Windows workflow is committed but
-  has not run on GitHub.
+- Security checks, remediation, autostart, hosted CI, network capture and
+  macOS/Linux remain absent. Notifications are implemented but their visible
+  banner, Windows app identity, hosted CI and network capture remain unverified.
+  The notification state file is a direct small-file write and can reset policy
+  state if a crash interrupts that write; the normal restart path is tested.
 - There is no audit table yet because there are no interventions. When one is
   added it must not share metric retention.
 - Native tray Open and Quit passed 5/5 (one physical overflow right-click); the

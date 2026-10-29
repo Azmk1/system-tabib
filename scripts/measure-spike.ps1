@@ -357,6 +357,7 @@ try {
         }
         store = if ($null -ne $statusAfter) { $statusAfter.store } else { $null }
         processes = if ($null -ne $statusAfter) { $statusAfter.processes } else { $null }
+        notifications = if ($null -ne $statusAfter) { $statusAfter.notifications } else { $null }
         engineSamplesAtEnd = if ($null -ne $statusAfter) { $statusAfter.samples } else { $null }
         rowsBefore = if ($null -ne $statusBefore -and $null -ne $statusBefore.store) { $statusBefore.store.rows } else { $null }
         ui = [ordered]@{

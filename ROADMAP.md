@@ -63,8 +63,10 @@ caps, restart recovery, the `doctor-platform` extraction, a 20-cycle soak and a
 10-minute background measurement are recorded in `docs/PROGRESS.md` §3.3. The
 process-investigation increment is also complete: read-only Win32 process
 collection, honest memory accounting, gap-aware process rules and the Memory
-Investigator are recorded in §3.5. Notifications, security checks and remediation
-are still not authorised.
+Investigator are recorded in §3.5. The critical-notification increment is
+complete: Rust-enforced eligibility, cooldown/rate limits, local snooze, a
+decision log and real Windows toast acceptance are recorded in §3.8. Security
+checks and remediation are still not authorised.
 
 **Completed before this increment:**
 
@@ -107,12 +109,21 @@ One lifecycle run had a 10.1 s teardown (113 ms over the 10 s bound) and one
 process pass peaked at 488 ms; both are recorded, not averaged away. Evidence:
 `docs/PROGRESS.md` §3.7.
 
+**Critical-notification increment (complete):** the policy lives in
+`doctor-core`, is fed by a capacity-one report queue, and runs on a separate
+`doctor-notifications` thread. It gates critical/high-confidence evidence,
+rejects stale/insufficient/unauthorized states, dedupes active findings, applies
+a 30-minute per-rule cooldown and five-per-hour global limit, persists bounded
+state across restart, and supports local snooze/resume. The dashboard has a
+"Why wasn't I notified?" decision panel and labels delivery as submitted to
+Windows, not seen. A real toast was accepted and retained in Windows Action
+Center history with `<audio silent="true"/>`; banner visibility is unconfirmed.
+Evidence: `docs/PROGRESS.md` §3.8.
+
 **Remaining Phase 1 (not authorised / partial):**
 
 - Adaptive 1–5 s sampling with hysteresis. Configurable intervals and gap-aware
   rule windows are done; the automatic policy is not.
-- Critical-only notifications with per-rule cooldown, global rate limit and a
-  "why no notification?" explanation.
 - A hosted CI run and the runtime network capture. The Windows workflow is
   committed and its local equivalent passes; the longer process soak is now the
   615 s acceptance run.
@@ -128,12 +139,14 @@ process pass peaked at 488 ms; both are recorded, not averaged away. Evidence:
    **Verified: storage build over 605.9 s — 0.036 % of one core, 12.40 MB, zero
    processes. Process build over 303.3 s — 0.294 % / 13.47 MB, zero processes.
    Acceptance build over 615.9 s — 0.289 % / 12.54 MB, zero processes, 627
-   samples, 0 drops.**
+   samples, 0 drops. Notification build over 606.0 s — 0.441 % / 12.08 MB,
+   zero processes, 620 notification evaluations, 0 queue drops.**
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
    quit completes in < 2 s. **Verified twice: 20/20 both runs, exit 0, zero
    survivors. Run 1 close 427–10,113 ms (four cycles >1 s), quit 551 ms; the clean
    rerun close 387–497 ms (p95 497), reopen 617–645 ms, quit 542 ms. Native tray
-   Open/Quit passed 5/5, 217–234 ms native quit.**
+   Open/Quit passed 5/5, 217–234 ms native quit; the notification build's native
+   rerun reopened in 58 ms and quit in 650 ms with zero survivors.**
 3. History survives restart; rows older than 24 h are gone within 5 min; DB
    ≤ 25 MiB/day; system tick p95 < 5 ms with process sampling.
    **Pass on storage/restart/retention: 19.22 MiB/day (22.69 MiB with WAL).**
@@ -143,17 +156,20 @@ process pass peaked at 488 ms; both are recorded, not averaged away. Evidence:
    endurance pass peaked at 488 ms; both are preserved as intermittent host/OS
    tails, not p95 misses, and no pass ran on the UI thread. The prior system tick
    666 µs avg / 1.361 ms peak remains the last direct tick measurement. Startup
-   to the window was 418–512 ms and tray-ready 357–380 ms across six launches,
-   below the 1.5 s target; first data was 1.55–1.69 s, which misses a
-   hypothetical 1.5 s data-ready target.
+   to the window was 415–506 ms and tray-ready 353–365 ms across six notification-
+   build launches, below the 1.5 s target; first data was 1.53–1.77 s, which misses
+   a hypothetical 1.5 s data-ready target. One endurance first launch showed the
+   window at 998 ms, retained as an outlier.
 4. A single-sample spike, a brief burst and a sleep/resume gap each produce no
    finding; tests prove both. **Verified in deterministic tests: gap, explicit
    gap metadata, backward clock and interval change; physical sleep is manual.**
 5. A critical finding produces exactly one notification in 30 min; warnings never
-   notify. **Not started (D5 approved).**
+   notify. **Verified: 16 core policy tests plus 4 service tests; real Windows
+   toast accepted and retained, silent audio confirmed, banner not visually
+   confirmed.**
 6. `cargo fmt`, `clippy -D warnings`, `cargo test`, `tsc`, `vite build` all clean;
    no runtime network connection (verified, not assumed). **Local equivalents
-   clean on Windows: 89 tests, fmt, clippy, typecheck and production build. The
+   clean on Windows: 110 tests, fmt, clippy, typecheck and production build. The
    Windows workflow is committed; a hosted run has not been executed. Network
    capture still open.**
 7. Every finding in the UI shows evidence, window, confidence basis, limitations

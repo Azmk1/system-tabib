@@ -1,10 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 
-import type { DashboardState } from './types';
+import type { DashboardState, NotificationDashboard } from './types';
 
 /**
- * The dashboard talks to the Rust engine through exactly two commands. No
- * plugin, filesystem or shell permissions are granted to the webview.
+ * The dashboard talks to the Rust engine through a small set of typed commands.
+ * No plugin, filesystem or shell permissions are granted to the webview.
  */
 
 export class EngineUnavailableError extends Error {
@@ -42,4 +42,25 @@ export async function setSamplingInterval(intervalMs: number): Promise<number> {
     throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
   }
   return invoke<number>('set_sampling_interval', { intervalMs });
+}
+
+export async function setNotificationsEnabled(enabled: boolean): Promise<NotificationDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<NotificationDashboard>('set_notifications_enabled', { enabled });
+}
+
+export async function snoozeNotifications(minutes: number): Promise<NotificationDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<NotificationDashboard>('snooze_notifications', { minutes });
+}
+
+export async function resumeNotifications(): Promise<NotificationDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<NotificationDashboard>('resume_notifications');
 }

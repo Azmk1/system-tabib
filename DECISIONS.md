@@ -381,14 +381,19 @@ helper because the helper does not accept arbitrary operations.
 **Context.** "Critical" is not the same as "interrupt the user"; a persistent
 problem would otherwise toast every second.
 
-**Decision.** Notify only when severity is critical, confidence is high, the rule
-is notify-eligible, 30 minutes have passed since that rule last notified, and the
-global rate (5/hour) and quiet hours allow it. Dedupe per rule and affected
-object. Warnings and info never notify.
+**Decision.** Notify only when severity is critical, confidence is high, the
+finding carries evidence, limitations and an investigation path, the report is
+current, 30 minutes have passed since that rule last notified, the finding is not
+already active, and the global rate (5/hour) and snooze allow it. Dedupe per rule
+and affected object. Warnings and info never notify.
 
-**Consequences.** The policy is testable with an injected clock; state resets on
-restart (acceptable, documented). Users get fewer, more meaningful toasts, and
-the dashboard explains why something did not notify.
+**Consequences.** The policy is testable with an injected clock. Runtime
+cooldowns/rate limits use the monotonic clock; the bounded state file persists
+wall timestamps and active keys, so a restart cannot reset the five-per-hour
+allowance or forget an active finding. A wall clock that jumps backwards is
+treated as "no time has passed" and suppresses. Users get fewer, more meaningful
+toasts, and the dashboard explains why something did not notify. A submitted
+request is labelled "submitted to Windows", never "seen".
 
 ---
 
@@ -560,6 +565,13 @@ rollback pipeline is proven with zero blast radius and no elevation. It is not a
 system repair, and it is not presented as one. Startup management stays read-only
 in Phase 3 and returns as a later action with publisher checks, machine-wide
 handling, restore tests and interference confirmation.
+
+**Implementation note (2026-10-28).** Notification snooze shipped as a direct,
+reversible app-local preference (15 min / 1 h / 4 h, plus Resume), not through
+the plan/consent pipeline. It changes only whether this application submits a
+toast and writes only its bounded local notification state. The pipeline remains
+the requirement for the first action that changes another application or system
+state; it was not bypassed for one.
 
 **Rejected as first action:** startup disable (interferes with another app; needs
 its own safeguards), temp-file cleanup (deletion semantics, irreversibility),
@@ -914,3 +926,51 @@ latency and foreground results are recorded in `docs/PROGRESS.md` §3.7. The
 build command reproducibly selects the production configuration; it does not
 promise a bit-for-bit identical PE hash (a comment-only rebuild changed it).
 Hosted CI, physical sleep/logoff and Task Manager capture remain open.
+
+---
+
+## ADR-044 — Notification policy runs in Rust, off the sampler, and reports submission honestly
+
+**Context.** A notification is an interruption, not a diagnosis. Delivering it on
+the sampling thread could delay collection; recording a successful OS API call
+as “the user saw it” would overstate what Windows acknowledges; and keeping
+policy state only in memory would let a restart reset the five-per-hour limit.
+
+**Decision.**
+
+- Keep the deterministic policy in `doctor-core` with an injected clock and no
+  Tauri/OS dependency. It gates critical severity, high confidence, evidence,
+  limitations, a recommendation, a current report and source labels; it resolves
+  active findings, applies a 30-minute per-rule cooldown and a five-per-hour
+  global limit, and writes a bounded decision record.
+- Feed it from a report observer on the sampler thread that only calls a bounded
+  `try_send` (capacity 1). A dedicated `doctor-notifications` thread evaluates
+  and submits; neither sampler can block on Windows or on a full queue. The
+  process sampler is not involved at all.
+- Persist settings, deliveries, active keys and the last 32 decisions in a small
+  `notifications.json` beside the database. Runtime ages use monotonic time;
+  persisted timestamps are wall-clock, and a backwards clock suppresses rather
+  than bypasses. The file is not SQLite and does not consume the telemetry
+  budget; it is local and bounded.
+- Use `tauri-plugin-notification` with the app's Tauri 2 runtime. Permission
+  state is read once at service start; unavailable/denied states produce an
+  explicit decision and no submission. The requested sound is `silent`; the
+  Windows toast XML is verified to contain `<audio silent="true"/>`.
+- Record `submitted_to_windows` only after the builder accepts the request, with
+  the detail “submitted; Windows display not confirmed”. A delivery error records
+  `DeliveryFailed` and marks the finding active so it cannot retry in a storm.
+- Expose the permission, snooze, decisions and bounded evaluation counters in the
+  dashboard. Snooze changes only this app's preference and monitoring continues.
+
+**Rejected:** evaluating or delivering on the sampler thread; a second
+persistent process/service; polling notification state every second; using
+SQLite for a handful of preferences; claiming a toast was displayed; allowing a
+restart to clear rate history; adding a separate notification panel that could
+keep WebView2 alive when the dashboard is closed.
+
+**Consequences.** The policy is deterministic and testable without Windows; the
+OS boundary is separate and its failure is visible. A dev/uninstalled build
+submits through the PowerShell AppUserModelID, so Windows may attribute the toast
+to PowerShell until the app is installed; the acceptance harness records Action
+Center history as “submitted and retained”, not visual confirmation. Windows
+Focus Assist can suppress banners even when a toast is accepted and retained.

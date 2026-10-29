@@ -25,6 +25,7 @@ export interface MonitorHook {
   error: string | null;
   pending: boolean;
   changeInterval: (ms: number) => void;
+  refresh: () => Promise<void>;
 }
 
 /**
@@ -109,5 +110,15 @@ export function useMonitor(): MonitorHook {
     })();
   }, []);
 
-  return { state, error, pending, changeInterval };
+  const refresh = useCallback(async () => {
+    try {
+      const next = await fetchDashboard();
+      setState(next);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  return { state, error, pending, changeInterval, refresh };
 }

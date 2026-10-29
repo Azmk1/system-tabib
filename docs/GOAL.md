@@ -77,16 +77,18 @@ preserved as an unresolved transient. Startup to the window is 418–512 ms and
 tray-ready is 357–380 ms; the un-budgeted first-data readiness is 1.55–1.69 s
 (`PROGRESS.md` §3.6).
 
-**Phase 1 reliability/acceptance gate (complete except hosted CI and manual
-sleep/logoff):** the canonical production build is explicit about
-`custom-protocol`; a bare release cargo build fails with an actionable message.
-SQLite accounting now reports main, WAL and SHM separately (the old 32,768 B
-“combined” difference was SHM), and the 25 MiB budget still covers main + WAL.
-Native tray Open and Quit passed 5/5, the 89-test local suite and production
-build pass, and the final 610 s background run is recorded in `PROGRESS.md` §3.7.
+**Phase 1 critical-notification increment (complete):** Rust-enforced
+critical/high-confidence/evidence eligibility, 30-minute per-rule cooldown,
+five-per-hour global limit, active dedupe, local snooze/resume and a bounded
+"Why wasn't I notified?" log. The 606 s production run measured 0.441 % of one
+core, 12.08 MB private p95, zero WebView2, 620 policy evaluations at 1 µs last /
+23 µs peak and zero queue drops. A real Windows toast was accepted and retained
+with silent audio; banner display is unconfirmed. The local suite is 110 tests
+and the canonical production build is clean. Evidence: `PROGRESS.md` §3.8.
 
-Remaining Phase 1 — notifications, hosted CI and the runtime network check — is
-not authorised. D2/D5/D6 were approved after the spike review.
+Remaining Phase 1 — hosted CI, the runtime network check and the unresolved
+foreground/collector outliers — is not authorised. D2/D5/D6 were approved after
+the spike review.
 
 **Explicitly excluded:** security auditing, any write action, elevation, autostart,
 GPU/thermal sensors, macOS/Linux support, installers.
@@ -114,8 +116,9 @@ Evidence: [`PROGRESS.md`](PROGRESS.md). Documents: [`ARCHITECTURE.md`](../ARCHIT
 ## Phase 1 acceptance criteria
 
 Criterion 0 is the authorised feasibility spike; the store/platform increment
-added 8–10, and the storage/gap increment completes 11 and part of 12. The rest
-is still gated by review.
+added 8–10; the storage/gap increment completed 11 and part of 12; the notification
+increment completes 13 and raises the local test count in 14. The rest is still
+gated by review.
 
 | # | Criterion | How it is checked | Status |
 |---|---|---|---|
@@ -124,16 +127,16 @@ is still gated by review.
 | 2 | Close destroys the window; zero `msedgewebview2.exe` children after 10 s | process-tree inspection | **Verified in the clean rerun** — close 387–497 ms; one earlier run had a 10.1 s teardown (113 ms over the bound), recorded as a miss |
 | 3 | Sampling continues with the window closed; tray reopens the dashboard | CDP + sample counter + UI | **Verified** |
 | 4 | Quit stops sampler and store in < 2 s; no orphan process | timed quit, process check | **Verified** — 542–551 ms, exit 0, zero survivors |
-| 5 | Background CPU ≤ 1 % of one core (10-min mean) at 1 s | `measure-spike.ps1` | **Verified** — 0.289 % over 615.9 s |
-| 6 | Background private memory ≤ 100 MB (p95, 10 min) | same harness | **Verified** — 12.54 MB p95 / 12.58 MB max |
+| 5 | Background CPU ≤ 1 % of one core (10-min mean) at 1 s | `measure-spike.ps1` | **Verified** — 0.441 % over 606.0 s with notifications enabled |
+| 6 | Background private memory ≤ 100 MB (p95, 10 min) | same harness | **Verified** — 12.08 MB p95 / 12.20 MB max |
 | 7 | Real CPU, RAM, disk and process readings match Task Manager within stated tolerance | side-by-side capture | **Partial** — real process rows verified (working set, private commit, CPU); no side-by-side Task Manager capture yet |
 | 8 | 24 h history survives restart; chart reads from the store | restart test | **Verified** |
 | 9 | Rows older than 24 h evicted within 5 min; hard cap enforced | retention test + DB query | **Verified** — accelerated tests |
-| 10 | DB ≤ 25 MiB/day and logical process writes ≤ 250 MB/day at 1 s | file/IO measurement | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL per 24 h; 104–157 MB/day logical writes across builds (not physical disk writes) |
+| 10 | DB ≤ 25 MiB/day and logical process writes ≤ 250 MB/day at 1 s | file/IO measurement | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL per 24 h; 142 MB/day logical writes in the notification run (not physical disk writes) |
 | 11 | A single spike, a brief burst and a sleep/resume gap produce no finding | unit tests (fixtures) | **Verified in tests** — gap, backwards clock and restart-style jump reset the window; physical sleep is manual |
 | 12 | Every finding shows evidence, window, source, confidence basis and limitations | UI review + snapshot test | **Verified** — every system and process evidence row has an API source; limitations are rendered |
-| 13 | Only critical, high-confidence findings notify; one per rule per 30 min | notification test with injected clock | Pending |
-| 14 | Formatting, clippy, tests, typecheck and build clean on Windows CI | CI run | **Partial** — Windows workflow committed; local equivalent clean (89 tests); hosted run not executed |
+| 13 | Only critical, high-confidence findings notify; one per rule per 30 min | notification test with injected clock | **Verified** — 16 deterministic policy tests cover severity, evidence, stale, dedupe, cooldown, 5/hour, snooze/resume, restart/clock jumps, permission, delivery failure, bounded history, same-rule batch and shutdown. Real Windows toast accepted and retained; banner display not visually confirmed |
+| 14 | Formatting, clippy, tests, typecheck and build clean on Windows CI | CI run | **Partial** — Windows workflow committed; local equivalent clean (110 tests); hosted run not executed |
 | 15 | No runtime network connection | capture while idle | **Partial** — no network code; not captured |
 
 ## Definition of done for a phase
@@ -145,15 +148,17 @@ not evidence.
 
 ## Next approved action
 
-**Review the reliability/acceptance gate.** The final ten-minute run passes CPU
-and memory; the clean lifecycle rerun passes the 10 s teardown bound; native tray
-Open/Quit passes 5/5; the 89-test local suite and production build are clean. The
-first lifecycle run's 10.1 s teardown and the intermittent 322–488 ms process
-pass are recorded, not hidden. Hosted CI, physical sleep/logoff and Task Manager
-capture remain open.
+**Review the critical-notification increment.** The 606 s production run passes
+background CPU/memory, the 620-evaluation notification policy cost is 1 µs last /
+23 µs peak with 0 queue drops, native tray Open/Quit passes, and the 110-test
+local suite plus production build are clean. The real Windows toast is in Action
+Center history with silent audio, but banner visibility is unconfirmed. The six-
+launch startup probe is 415–506 ms to window and 1.53–1.77 s to first data; the
+998 ms endurance first launch is retained as an outlier. Hosted CI, physical
+sleep/logoff, Task Manager capture and network capture remain open.
 
-If the gate is accepted, the next user-facing milestone should be **critical-only
-notifications** with a per-rule cooldown, a global rate limit and a visible "why
-no notification?" explanation. That closes the remaining Phase 1 user-facing
-criterion; it must not start security auditing or remediation. Phase 3 (first
-write action) requires a separate approval before any mutation code is merged.
+If the increment is accepted, the next Phase 1 work should be a separately
+reviewed **adaptive sampling** increment or a focused resolution of the remaining
+acceptance items — not security auditing, cleanup, process termination or
+remediation. Phase 3 (first write action) requires its own approval before any
+mutation code is merged.

@@ -90,6 +90,9 @@ const EXPRESSIONS = {
       Array.from(row.querySelectorAll('td')).map((cell) => (cell.innerText ?? '').replace(/\\s+/g, ' ').trim())
     ),
     processPanel: (document.querySelector('.panel--processes')?.innerText ?? '').replace(/\\s+/g, ' ').trim().slice(0, 2400),
+    notificationPanelPresent: !!document.querySelector('.panel--notifications'),
+    notificationPanel: (document.querySelector('.panel--notifications')?.innerText ?? '').replace(/\\s+/g, ' ').trim().slice(0, 1600),
+    notificationDecisionRows: document.querySelectorAll('.notify__decision').length,
     sparklinePoints: Array.from(document.querySelectorAll('.sparkline__line')).map((path) => (path.getAttribute('d')?.match(/[ML]/g) ?? []).length),
     scrollHeight: document.documentElement.scrollHeight,
     viewport: [window.innerWidth, window.innerHeight]

@@ -1,8 +1,9 @@
 # System Doctor — Architecture
 
-**Status:** Phase 0 approved with revisions. The **lifecycle/budget spike and the
-store/platform increment passed** (see §17.2–17.3 and
-[`docs/PROGRESS.md`](docs/PROGRESS.md)); the rest of Phase 1 is not started.
+**Status:** Phase 0 approved with revisions. The **lifecycle/budget spike, the
+store/platform increment and the Phase 1 notification increment are implemented**
+(see §17.2–17.3 and [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.8; the
+notification increment awaits review); the rest of Phase 1 is not started.
 
 System Doctor observes a machine continuously, explains abnormal behaviour from
 measurable evidence, and — only with explicit, scoped permission — performs a
@@ -49,7 +50,9 @@ A previous session built a working vertical slice: Tauri 2 shell, `sysinfo`
 sampler, bounded in-memory history, three sustained-window rules, and a
 dashboard. It is **kept and extended**, not rewritten. It does **not** yet meet
 this specification: no tray, no background operation, no persistence, no process
-metrics, no notifications, and the app exits when the window closes.
+metrics and no notifications; the app exits when the window closes. Those gaps
+were implemented in the later increments; the historical baseline is retained
+for the resource comparison.
 
 Measured on this machine (release build, window open): sampler tick 0.45–0.55 ms,
 sampler duty 0.09 % of one core at 500 ms, whole-window cost 1.7–2.0 % of one
@@ -499,6 +502,12 @@ it sampling at 1 s?").
 - **Location:** `%LOCALAPPDATA%\SystemDoctor\metrics.db` (macOS:
   `~/Library/Application Support/SystemDoctor`, Linux:
   `$XDG_DATA_HOME/SystemDoctor`).
+- **Notification state:** separate `notifications.json` in the same directory,
+  not SQLite. It holds settings, wall timestamps, active keys and at most 32
+  decisions; it does not consume the telemetry budget and is absent until a
+  decision is written. It is a direct bounded small-file write, not an atomic
+  replace; the normal restart path is tested, and a crash during the write can
+  reset policy state (documented limitation).
 
 **Measured storage (2026-10-27, schema v2):** a 24 h fill at 1 Hz with 12 logical
 cores and six volumes is **20,156,416 B (19.22 MiB)** after checkpoint —
@@ -582,18 +591,42 @@ not the same as "interrupt the user":
 ```text
 notify(finding, now, state) =
     finding.severity == critical
- && finding.confidence >= high
- && finding.notify
- && now - state.last_notified[finding.rule_id] > 30 min
- && state.notifications_enabled
- && !state.quiet_hours(now)
+ && finding.confidence == high
+ && finding has evidence, a source, limitations and a recommendation
+ && report is current (<= 3 intervals, at least 5 s)
+ && state.enabled && permission granted && !snoozed
+ && key not active
+ && now_monotonic - state.last_notified[rule_id] >= 30 min
+ && deliveries_in_last_hour + batch < 5
 ```
 
+- Eligibility is strict: a critical finding with missing evidence, a missing
+  source, no limitations, no supported investigation path, low/medium confidence
+  or a stale report produces an explicit suppression decision and no toast.
+  Capacity is a direct measurement, so it does not need a trend window; CPU and
+  memory still need the normal contiguous-evidence floor. `warming_up` reports
+  never qualify.
 - Dedupe key is `rule_id` plus the affected object (e.g. volume), not the message
-  text. A finding that stays critical does not re-toast every tick.
-- At most 5 notifications per hour, globally; excess is counted and shown in the
-  dashboard.
-- A resolved-then-recurring finding may notify again after the cooldown.
+  text. A finding that stays critical does not re-toast until it resolves; then
+  the per-rule cooldown still applies.
+- At most 5 notifications per rolling hour, globally. Runtime ages use the
+  monotonic clock; the bounded state file stores wall timestamps, active keys and
+  the last 32 decisions. A restart therefore cannot reset the allowance or forget
+  an active finding. A backward wall clock suppresses rather than bypasses.
+- The policy lives in `doctor-core` and has no Tauri/OS dependency. The sampler
+  hands each report to a `try_send` queue of capacity one; a separate
+  `doctor-notifications` thread evaluates and submits. A full queue drops only a
+  report snapshot (the next report is complete), and never blocks a sampler.
+- `tauri-plugin-notification` is the delivery boundary. Permission is checked at
+  startup; denied/unavailable is an explicit decision. The requested sound is
+  `silent`, verified in the Windows toast XML. `submitted_to_windows` means the
+  builder accepted the request, not that a banner was displayed; the dashboard
+  and record say "display not confirmed". A delivery error becomes
+  `DeliveryFailed` and marks the finding active to prevent retry storms.
+- Snooze is an app-local preference (15 min / 1 h / 4 h, plus Resume) in
+  `notifications.json`. Monitoring and diagnosis continue while snoozed. It does
+  not use the action/consent pipeline because it changes no system or third-party
+  state, and it never consumes the 25 MiB telemetry budget.
 - Notifications are never used for warnings or info. Those live in the dashboard.
 - Every notification includes the evidence sentence, not just the title.
 
@@ -760,8 +793,11 @@ safeguards (see ROADMAP Phase 3 and SAFETY.md §7).
   under a second of data work; first paint is WebView2's cost, measured and
   reported.
 - Notifications are critical-only via the policy in §7.4; the dashboard shows the
-  same findings with full evidence, plus a "why didn't I get a notification?"
-  explanation.
+  same findings with full evidence, plus a "why wasn't I notified?" decision log.
+  The panel labels delivery as submitted to Windows, not seen, and exposes
+  permission, snooze, the 30-minute/5-per-hour policy and recent suppression
+  reasons. It is mounted with the dashboard (and therefore dies with it); no
+  notification state keeps WebView2 alive.
 
 ---
 
@@ -783,6 +819,7 @@ equivalent** and **share of total system capacity**.
 | Working set | host working set | report | same run |
 | Logical process writes | `Win32_Process.WriteTransferCount` delta of the tree; **not physical disk writes** | < 250 MB/day at 1 s | same run |
 | Store flush | wall time of one 15 s batch | < 20 ms | traced + test |
+| Notification policy | one report evaluation on the notifier thread | < 5 ms; bounded queue; no sampler work | `NotificationDashboard` counters |
 | DB size | file + WAL | < 25 MB/day, cap 120 k rows | retention test + query |
 | Sampling overhead | tick p50/p95/p99, duty cycle, wakeups/min | p95 < 5 ms; duty < 1 % of one core | `SamplerStats` + bench |
 | Process pass | wall time of one 5 s Win32 enumeration + memory read | p95 < 50 ms; ≤ 1 % duty; no UI-thread work | `ProcessSamplerStats` + release probe |
@@ -849,6 +886,24 @@ startup-to-tray target passes and was not changed. Full evidence:
 25 MiB budget is main + WAL and is unchanged. Clean lifecycle rerun: close
 387–497 ms, Quit 542 ms, 0 survivors; native tray 5/5. Full evidence:
 [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.7.
+
+**Notification measurement (2026-10-29, final production build with the
+notification thread):** background over **606.0 s**: **0.441 % one core /
+0.0367 % total**, **12.08 MB private p95**, 0 WebView2, 620 system samples and
+620 notification evaluations, **last policy evaluation 1 µs / peak 23 µs**,
+**queue capacity 1 / 0 dropped reports**, 0 decisions and 0 submissions because
+no critical finding occurred. Process collection: 124 passes, last 10.39 ms,
+peak 27.07 ms. SQLite: main unchanged at 864,256 B, WAL 885,832 B, SHM 32,768 B
+(main + WAL 1,750,088 B); the notification state file was not created because no
+decision was written. The pre-checkpoint 1,428.8 B/sample is a WAL state, not a
+24 h projection; the established post-checkpoint 233.29 B/row / 19.22 MiB/day
+budget is unchanged. Logical process writes were 994,992 B / 606 s (~141.9 MB/day,
+not physical SSD writes). Six-launch startup: window 415–506 ms, first data
+1,533–1,766 ms (median 1,547), `notifications_ready` 53.4–57.6 ms (about +0.5 ms
+after the store). One endurance first launch took 998 ms to show the window; it
+is retained as an outlier within the 1.5 s target, not averaged away. Native tray
+Open/Quit passed: reopen 58 ms, Quit 650 ms, exit 0, 0 WebView2 survivors. Full
+evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.8.
 
 ---
 
@@ -920,9 +975,11 @@ improving the data contracts.
 no sound, a 30-minute per-rule cooldown, a global cap of five per hour, and quiet
 hours off until configured?
 
-**Approved as written.** Notifications are not implemented in this increment;
-the policy remains the requirement for the notification step. Warnings and info
-remain dashboard-only.
+**Approved as written and implemented.** The Rust policy, per-rule cooldown,
+global five-per-hour limit, silent local delivery, snooze and decision log are in
+§7.4; the actual Windows toast was accepted and retained in Action Center
+history. Warnings and info remain dashboard-only; visible banner confirmation
+remains a manual OS acceptance item.
 
 **D6 — Autostart.** Off by default and offered only as an explicit opt-in in
 Phase 2, starting in the tray without a window?
@@ -937,7 +994,7 @@ process (§2) and moving the `sysinfo` collector out of `doctor-core` into
 
 ---
 
-## 17. Phase 1 scope (lifecycle, storage, gaps and process investigation done; remainder awaiting authorisation)
+## 17. Phase 1 scope (lifecycle, storage, gaps, process investigation and notifications done; remainder awaiting authorisation)
 
 Status:
 
@@ -953,9 +1010,11 @@ Status:
 5. **Rules — done for the current five.** Three OS-wide rules and two process
    rules split windows at gaps, carry `limitations` and sources, and report
    `warming_up` instead of healthy on insufficient evidence. No root-cause claim.
-6. **Notifications — not started.** D5 policy approved; no delivery code.
+6. **Notifications — done.** D5 policy in Rust, bounded decision log, local
+   snooze and silent Windows delivery; acceptance evidence in
+   [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.8.
 7. **Measured background budgets — done** for the process build (§17.5).
-8. **Tests and CI — local pass, hosted run pending.** All local checks, 89 tests,
+8. **Tests and CI — local pass, hosted run pending.** All local checks, 110 tests,
    two 20-cycle soaks and native tray interaction pass. The Windows workflow is
    committed; no GitHub run has executed yet.
 
@@ -975,16 +1034,17 @@ Each step ends with a measurement or a test, not a demo.
    process-pass cost and background delta in §17.5.
 5. **Rules** — **done for the current five.** Process growth and sustained CPU
    are separate `Info` candidates with sources and limitations.
-6. **Notifications** — next; policy with an injected clock; verify Windows
-   delivery.
+6. **Notifications** — **done.** Policy with an injected clock, bounded state,
+   decision log and real Windows toast acceptance (§3.8).
 7. **Dashboard** — process panel, tray controls, source labels and full evidence
    are wired. Foreground tree memory is the open regression.
 8. **Evidence of cost** — Windows CI, longer soak and a memory follow-up.
 
-The remaining risk is no longer the tray, the store boundary, the storage target
-or the process CPU cost. It is the **on-demand Memory Investigator cost**
-(252.6–260.9 MB), the unexplained 10.1 s teardown/488 ms process tail, and the
-unimplemented notifications plus hosted CI. CPU headroom is intact.
+The remaining risk is no longer the tray, the store boundary, the storage target,
+the process CPU cost or notification delivery. It is the **on-demand Memory
+Investigator cost** (252.6–260.9 MB), the unexplained 10.1 s teardown/488 ms
+process tail, visible-banner/app-identity acceptance and hosted CI. CPU headroom
+is intact; the 606 s notification run measured 0.441 % of one core and 12.08 MB.
 
 ### 17.2 Spike result (verified)
 
