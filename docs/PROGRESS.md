@@ -1244,6 +1244,14 @@ Dashboard`, `Quit System Doctor`), reopen **58 ms**, Quit **650 ms**, exit **0**
 27.07 ms peak is below the 50 ms target; the prior 488 ms outlier is not claimed
 fixed.
 
+The 20-cycle lifecycle harness against the same release binary
+(`artifacts/spike-lifecycle-notifications.json`) also passed **20/20**: window
+**504 ms**, samples continued **9 → 24** and process collections **1 → 4** while
+the dashboard was destroyed, every second instance exited, reopen **621–667 ms**,
+close **441–484 ms**, Quit **536 ms**, exit **0** and **0** WebView2 survivors.
+The reopen figure measures a second-instance activation, not the native tray
+menu path above, so the two are recorded separately.
+
 ### Remaining failures and uncertainty
 
 - No visual banner confirmation: Windows Action Center history proves acceptance
