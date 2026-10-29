@@ -11,10 +11,11 @@ name = "system_doctor_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# Embed the frontend into the binary instead of loading the dev server. The Tauri
-# CLI enables this for `tauri build`; without it even a release binary points at
-# `build.devUrl`. Deliberately NOT a default feature, or `tauri dev` would lose
-# hot reload.
+# Embed the frontend into the binary instead of loading the dev server. The
+# canonical `npm run build:release` enables it explicitly; Tauri CLI 2.12 does
+# not add an app-defined feature automatically. Without it even a release binary
+# points at `build.devUrl`. Deliberately NOT a default feature, or `tauri dev`
+# would lose hot reload.
 custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]

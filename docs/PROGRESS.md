@@ -1,31 +1,31 @@
 # Progress
 
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 1 **foreground efficiency and performance
-reliability increment complete**. The tray-resident lifecycle, typed SQLite 24 h
-history, restart recovery, retention, hard caps, gap-split diagnostic windows,
-per-finding limitations, Windows process collection, honest memory accounting,
-the Memory Investigator and its on-demand mounting are implemented and tested.
-Notifications, security checks and the rest of Phase 1 remain out of scope.
+**Current milestone:** Phase 1 **reliability and acceptance gate complete,
+awaiting review**. The tray-resident lifecycle, typed SQLite 24 h history,
+restart recovery, retention, hard caps, gap-split diagnostic windows, per-finding
+limitations, Windows process collection, honest memory accounting, the Memory
+Investigator and its on-demand mounting are implemented and tested. The
+canonical production build, five-column SQLite accounting, native tray path and
+lean Windows CI workflow are also in place. Notifications, security checks and
+the rest of Phase 1 remain out of scope.
 
 **Measured result:** the compact schema still keeps 24 h of 1 Hz raw samples at
 **20,156,416 B (19.22 MiB)** in the six-volume/12-core fill, below the 25 MiB
-target; main+WAL measured 22.69 MiB. The final background run with process
-sampling over **302.6 s** measured **0.289 % of one core / 0.0241 % of total**,
-**11.58 MB private p95**, no WebView2 processes and no process persistence. The
-process pass now has **18.1 ms p95 / 20.8 ms p99 / 27.4 ms max over 120 release
-passes with process churn**, so the prior 62.8 ms p95 is explained as a single
-transient in the second of 20 samples, not a steady-state tail. Foreground tree
-memory with the dashboard default (Memory Investigator collapsed) is **200.77
-MB p95** versus **241.38 MB** when the panel was always mounted; opening the
-panel on demand costs **279.67 MB**. CPU is 2.137 % default / 2.035 % open, all
-under 3 %. Startup to the window is **416–632 ms**; the opt-in stage trace puts
-tray-ready at **341–491 ms**, below the 1.5 s target. A new, un-budgeted
-"first data" readiness measurement is 1.55–1.76 s because the first sample is
-one interval behind the window; the 2 s presentation wait was replaced by a
-bounded 150 ms retry (at most 20 attempts) until that first sample arrives. The
-previous 742 B/row and 62.8 ms results are preserved as history in §3.3 and §3.5,
-not tuned away.
+target; main+WAL measured 22.69 MiB. The final acceptance run over **615.9 s**
+measured **0.289 % of one core / 0.0241 % of total**, **12.54 MB private p95**,
+no WebView2 processes, 627 samples, zero drops and 126 process passes. The
+process p95 target is met by the 120-pass probes (**16.0 / 16.8 ms p95**, maxima
+28.1 / 33.0 ms); one final endurance pass peaked at 488 ms and one first churn
+probe at 322 ms p95, both preserved as intermittent host/OS tails rather than
+p95 misses. Foreground tree memory is **195.8 MB p95** with the Memory
+Investigator collapsed and **252.6–260.9 MB** when opened on demand. Startup to
+the window is **418–512 ms**, tray-ready **357–380 ms**, and first data is
+1.55–1.69 s. Native tray Open/Quit passed 5/5, the clean lifecycle rerun had
+close 387–497 ms and Quit 542 ms with zero survivors, and 89 local tests plus
+typecheck, fmt, clippy and the production build pass. The previous 742 B/row,
+62.8 ms and dev-server build results are preserved as history in §3.3, §3.5 and
+§3.6, not tuned away.
 
 Environment: Windows 11 Home 26300, Intel Core i5-10500H (6C/12T), 15.8 GiB RAM,
 WebView2 156.0.4314.42, Rust 1.98.1, Node 24.21.0, Tauri 2.12.5, single-instance
@@ -95,24 +95,24 @@ remain outside it. Criterion 7 still lacks a side-by-side Task Manager capture.
 |---|---|---|
 | 0 | Lifecycle/budget spike recorded | **Verified** — §3.2 |
 | 1 | Unelevated launch, no UAC, tray present | **Verified** — no UAC; `tray_icon_app` window present before and after close |
-| 2 | Close destroys window; zero WebView2 children | **Verified** — 386–461 ms across the final 20 cycles, 0 `msedgewebview2.exe` |
-| 3 | Sampling continues with the window closed | **Verified** — 9 → 24 system samples and process collections 1 → 4 while closed; `windowOpen=false` |
-| 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 519 ms, exit code 0, 0 WebView2 processes |
-| 5 | Background CPU ≤ 1 % of one core | **Verified** — final process build 0.294 % one core / 0.0245 % total over 303.3 s; storage build 0.036 % / 0.003 % over 605.9 s |
-| 6 | Background private memory ≤ 100 MB | **Verified** — 13.47 MB p95 with process sampling (12.40 MB storage build) |
+| 2 | Close destroys window; zero WebView2 children | **Verified in clean rerun** — 387–497 ms, 0 `msedgewebview2.exe`; one earlier cycle took 10.1 s (113 ms over the bound) and is recorded as a miss |
+| 3 | Sampling continues with the window closed | **Verified** — 627 samples and 126 process collections in the acceptance run; `windowOpen=false` |
+| 4 | Quit < 2 s, exit 0, no orphan | **Verified** — 542–551 ms, exit code 0, 0 WebView2 processes |
+| 5 | Background CPU ≤ 1 % of one core | **Verified** — final acceptance 0.289 % one core / 0.0241 % total over 615.9 s |
+| 6 | Background private memory ≤ 100 MB | **Verified** — 12.54 MB p95 / 12.58 MB max over 615.9 s |
 | 7 | Real CPU/RAM/disk/process readings match | **Partial** — real process rows verified; 185–201 readable / 157–158 inaccessible; no side-by-side Task Manager capture yet |
 | 8 | 24 h history survives restart; chart reads from the store | **Verified** — 712 rows / 98 chart points restored; integration tests |
 | 9 | Retention and hard caps | **Verified** — time boundary, 120 k row cap and 64 MiB page cap tested |
-| 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; 104–112 MB/day logical writes, not physical disk writes; process data is not persisted |
+| 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; 104–157 MB/day logical writes, not physical disk writes; process data is not persisted |
 | 11 | Spike, burst and sleep/resume gap never fire | **Verified in deterministic tests** — gap, restart-style jump and backwards clock reset the window; physical sleep/resume remains manual |
 | 12 | Evidence, window, confidence, limitations, source | **Verified** — every system and process evidence row carries an API source and is rendered in the dashboard |
 | 13 | Critical-only notifications, deduped | **No** — D5 approved, not implemented |
-| 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — clean locally; no CI |
+| 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — Windows workflow committed; local equivalent clean (89 tests); hosted run pending |
 | 15 | No runtime network connection | **Partial** — no network code; not captured on the wire |
 
 Count: **12 verified, 3 partial, 1 not started** (16 criteria). Criterion 7
-still lacks the Task Manager side-by-side comparison; 14 still lacks CI; 15 still
-lacks a runtime network capture.
+still lacks the Task Manager side-by-side comparison; 14 still lacks a hosted CI
+run; 15 still lacks a runtime network capture.
 
 ---
 
@@ -895,6 +895,196 @@ existing target and no budget was raised.
 
 ---
 
+## 3.7 Phase 1 reliability and acceptance gate (2026-10-28)
+
+Authorised scope: one acceptance gate, not a feature increment. It covered the
+full background endurance run, the SQLite arithmetic reconciliation, production
+build identity, a lean Windows CI workflow, native tray interaction and manual
+procedures for paths that cannot be automated safely. No notification, security,
+remediation, cleanup, startup or persistence feature was added.
+
+### Storage accounting: the 32,768 bytes are the SQLite SHM file
+
+The previous report listed main 528,384 B, WAL 391,432 B and a "combined"
+952,584 B. Main + WAL is **919,816 B**. The extra **32,768 B** is exactly the
+`-shm` file, and the old `bg-final-perf.json` records `shmBytesEnd: 32768`.
+The v1 harness computed `total = main + wal + shm`, so the published figure was
+correct for all three files but mislabelled as main + WAL. It was one directory
+snapshot, not a checkpoint mismatch.
+
+| State | Main | WAL | SHM | Main + WAL | All files |
+|---|---:|---:|---:|---:|---:|
+| `bg-final-perf.json`, one instant | 528,384 | 391,432 | 32,768 | **919,816** | **952,584** |
+
+The 24 h fill has a different, already-corrected reconciliation: 19,636,224 B
+main + 4,152,992 B WAL = **23,789,216 B (22.69 MiB)** before checkpoint; after
+checkpoint the main file is 20,156,416 B and WAL is 0. Adding the post-checkpoint
+main file to the old WAL would double-count the 520,192 B the checkpoint moved.
+The 25 MiB (26,214,400 B) target is unchanged and covers **main + WAL**. At 24 h
+that leaves 2,425,184 B (2.31 MiB) pre-checkpoint or 6,057,984 B (5.78 MiB)
+post-checkpoint. `-shm` is a transient 32,768 B shared-memory index, not durable
+telemetry; it is reported separately and excluded. The new harness reads all
+files from one directory snapshot and records `mainWalBytes` and
+`allFilesBytes`, so this label cannot silently recur.
+
+### Production build identity
+
+`npm run build:release` is the canonical command:
+
+```text
+tauri build --no-bundle --features custom-protocol
+```
+
+The feature embeds `dist/`; Tauri CLI 2.12 does not add an app-defined feature
+by itself. A release build without it now fails at compile time with the
+canonical command in the message. Verified: `npm run build:release` exited 0 and
+produced `target/release/system-doctor.exe` (4,680,192 B, SHA-256
+`6cd8dcc68824819e9b5eb4a778f0f66fa65f03fc68266aea25d473a8f33755a1`);
+`cargo build --release -p system-doctor` intentionally exited 101 with the
+`compile_error!` message. CI also asserts that `dist/index.html` exists after the
+frontend production build. A rebuild from the committed tree after comment-only
+source edits also exited 0 but produced a different PE hash (`51064a…`), so this
+is **configuration reproducibility**, not a bit-for-bit reproducible-build
+claim. The hash identifies the measured artifact, not a promise that every link
+is byte-identical.
+
+### Measured background endurance
+
+`measure-spike.ps1 -Mode background -Seconds 610` on the production binary,
+dashboard destroyed, system sampling at 1 s, process sampling at 5 s, SQLite
+persistence enabled, unelevated. The start/end files were read from one
+directory snapshot each; the binary SHA-256, OS build, CPU, power plan and
+sample counts are in `artifacts/bg-final-acceptance.json`.
+
+| Metric | Result | Budget |
+|---|---|---|
+| Uninterrupted measurement | **615.9 s** | ≥ 600 s |
+| CPU, one core / total | **0.289 % / 0.0241 %** | < 1 % |
+| Private memory p95 / max | **12.54 / 12.58 MB** | < 100 MB |
+| Working set p95 | 34.99 MB | report |
+| WebView2 children | **0** | 0 |
+| Process collections | **126**; last 11.2 ms; **peak 488.45 ms** | 5 s cadence |
+| System samples | **627**; rows 4,691 | continuous |
+| Dropped / peak queue | **0** / 15 of 64 | 0 dropped |
+| Main / WAL / SHM at end | **864,256 / 1,062,992 / 32,768 B** | see below |
+| Main + WAL growth | **1,062,992 B** over 626 samples (1,698.1 B/sample, WAL-only) | report |
+| Startup / reopen | 766 ms / 625 ms | — |
+| Quit (lifecycle, final binary) | 542 ms, exit 0 | < 2 s |
+
+The run is compared with the previous 302.6 s baseline (0.289 % one core /
+11.58 MB private p95, 0 WebView2) and the 615.1 s process-build run (0.32 % /
+12.54 MB). CPU is unchanged and private memory is +0.96 MB at p95; the duration
+difference is stated rather than treating a shorter run as a ten-minute pass.
+Logical process writes were 1,121,106 B over 615.9 s (~157.3 MB/day), below the
+250 MB/day logical-I/O budget; these are process counters, not physical SSD
+writes. The main file did not grow in the window; the WAL did. That 1,698.1
+B/sample is a pre-checkpoint WAL rate and must not be multiplied by 86,400; the
+24 h projection remains the measured fill: 233.29 B/row, **19.22 MiB main /
+22.69 MiB main+WAL** before checkpoint.
+
+### Process-collector latency
+
+The production collector is unchanged. The final 615.9 s run completed **126**
+passes with no gap, last **11.2 ms**, but one pass peaked at **488.45 ms**. The
+earlier 615.1 s run over the same code peaked at 27.3 ms. The endurance harness
+records only last and peak, not a p95. Release probes:
+
+| Probe | n | p50 | p95 | p99 | max |
+|---|---:|---:|---:|---:|---:|
+| No churn | 120 | 11.06 ms | **16.80 ms** | 27.14 ms | 33.02 ms |
+| Churn, run 2 | 120 | 11.13 ms | **16.02 ms** | 25.79 ms | 28.10 ms |
+| Churn, run 1 | 120 | 11.22 ms | **321.86 ms** | 384.16 ms | 386.69 ms |
+
+The first churn run is not excluded. Its memory stage alone was 303 ms p95, while
+open/CPU stayed sub-millisecond to low-millisecond; the second churn run and the
+no-churn run were clean. The first run immediately followed a fresh release
+build, which is consistent with a first-execution host scan, but that cause is
+not proven. The final production run also produced one 488.45 ms pass while
+Roblox was using 138 % of one core, so the tail is real and intermittent, not
+only a probe artefact. It is 1 of 126 passes (below the p95 position), does not
+run on the UI thread, and did not disturb the 1 s system sampler (627 samples,
+no drops). A future strict-max gate should give the process pass a deadline and
+publish partial results with the skipped processes marked unavailable; that
+trades diagnostic completeness for a hard time bound and is not implemented in
+this gate. No budget was changed.
+
+### Foreground memory and navigation
+
+Six states, 30 s each, same release binary, tree-private memory p95:
+
+| State | Private p95 | Working set p95 | CPU, one core | Process panel |
+|---|---:|---:|---:|---|
+| Memory Investigator collapsed | **195.78 MB** | 423.35 MB | 1.82 % | unmounted |
+| Memory Investigator visible | **260.90 MB** | 490.27 MB | 2.08 % | 8 rows |
+| Hidden again | 239.05 MB | 474.96 MB | 1.63 % | unmounted |
+| After 30 open/close cycles | 260.82 MB | 497.63 MB | 1.19 % | unmounted |
+| Dashboard closed | **11.57 MB** | 31.85 MB | 0.45 % | none |
+| Reopened | **193.52 MB** | 412.91 MB | 1.78 % | unmounted |
+
+The JS heap stayed at 2.8–4.0 MB, so the extra tree memory is WebView2/native
+allocation, not retained JavaScript data. Thirty cycles moved private memory
+from 201.91 to 210.87 MB (+8.96 MB); a separate 100-cycle run moved 206.58 to
+207.52 MB (+0.95 MB). That is a one-time allocator plateau, not continuous
+growth. The open view costs 252.6–260.9 MB across the two runs. That is an
+explicit on-demand diagnostic cost, not an approved permanent budget; no
+virtualization was added for eight rows.
+
+### Startup and lifecycle
+
+Six launches on the final binary: window **418–512 ms** (cold-ish first 512 ms),
+tray-ready **357–380 ms**, dashboard data-ready **1,551–1,693 ms** (warm median
+1,603 ms). Stage trace: store 54.5–57.0 ms, system/process monitor 347–368 ms,
+tray 358–380 ms, dashboard window built 811–879 ms. The recorded startup-to-tray
+target (1.5 s) passes. First data still misses a hypothetical 1.5 s data-ready
+target by 51–193 ms; that target was not changed. The delay is waiting for the
+first 1 s sample and the bounded retry, not a blocking Rust initialization.Lifecycle: **20/20** cycles passed in both runs with no orphan host or WebView2
+process. Run 1 had first close 416 ms and explicit Quit **551 ms**, but four
+close cycles exceeded 1 s (1,118, 1,305, 3,581 and 10,113 ms; p50 513 ms). The
+clean rerun had first close 397 ms, close **387–497 ms** (p50 414, p95 497),
+reopen 617–645 ms, Quit **542 ms**, exit 0 and zero survivors. The 10.1 s
+teardown is reported as a host/OS transient and did not reproduce; it is not
+called a correctness pass or averaged away. Native tray menu interaction passed
+**5/5**: both items were read from the real menu and clicked; 4 runs used the
+tray icon's registered menu callback and 1 used a physical overflow right-click.
+Reopen was 235–249 ms, ready 584–641 ms, native Quit 217–234 ms, exit 0, zero
+WebView2 survivors.
+
+### CI and local regression
+
+`.github/workflows/ci.yml` runs on `windows-latest`: `npm ci`, `npm run
+typecheck`, `npm run build`, a `dist/index.html` assertion, `cargo fmt --all --
+--check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo
+test --workspace --all-targets`. It has no deploy, signing or release step.
+
+The local equivalent on Windows passed: fmt 0, clippy 0, **89 tests passed / 0
+failed**, typecheck 0, production build 0. A hosted GitHub run has not been
+executed because no push was authorised; the CI criterion remains **partial**.
+
+### Manual acceptance procedure (not executed here)
+
+Sleep/resume: start the release build, close the dashboard, wait for the sample
+counter to advance, record it, sleep for 60 s, resume, wait 30 s, then reopen.
+Expected: sample count advances, the gap is explicit, the process history resets,
+and no sustained finding spans the gap. Windows logoff: with the app resident,
+sign out and back in; verify one instance, the tray icon, no crash and a clean
+Quit. These were not executed because they disrupt the active development
+session. Side-by-side Task Manager capture remains unverified.
+
+### Remaining failures and uncertainty
+
+- The first lifecycle run's 10.1 s teardown missed the 10 s bound by 113 ms; it
+  did not reproduce (clean rerun 387–497 ms) and is recorded as a miss, not
+  averaged. The final endurance's 488 ms process pass and the first churn
+  probe's 322 ms p95 are likewise preserved; the p95 probes remain below 50 ms.
+- First data is 1.55–1.69 s; the 1.5 s data-ready figure is a hypothetical target,
+  not an approved budget.
+- The open Memory Investigator is ~253–261 MB; no foreground budget exists.
+- Hosted CI, physical sleep/logoff, side-by-side Task Manager and runtime network
+  capture remain manual or pending.
+- The 25 MiB telemetry budget is unchanged; SHM is reported separately.
+
+---
+
 ## 4. Bugs and corrections
 
 | Item | Correction |
@@ -921,6 +1111,11 @@ existing target and no budget was raised.
 | System startup enumerated every process via `System::new_all()` | Fill only CPU list/RAM for the system collector; process work stays in its own adapter (§3.6) |
 | Process p95 was published from a 20-pass sample containing a cold second pass | 120-pass churn probe: p95 18.1 ms, max 27.4 ms; the 62.8 ms transient is preserved as history (§3.6) |
 | Quit harness sampled WebView2 survivors in the same instant as host exit | Wait up to 10 s for zero; final smoke then passed with 0 survivors (529 ms Quit) |
+| "Combined" SQLite total was actually main + WAL + SHM | 528,384 + 391,432 + 32,768 = 952,584 B; report columns separated in §3.7 and the budget is main + WAL |
+| Plain `cargo build --release` produced a dev-server binary | Release-only `compile_error!` when `custom-protocol` is absent; canonical `npm run build:release` (§3.7) |
+| Tray Open/Quit had only been tested through equivalent functions | Native menu items clicked in 5/5 runs; one physical overflow right-click (§3.7) |
+| CI criterion was open | Lean Windows workflow added; local equivalent clean, hosted run pending (§3.7) |
+| Process latency probe first churn run reached 322 ms p95 | Preserved, not averaged; two later 120-pass runs were 16.0/16.8 ms p95 and the product run peaked at 27.3 ms (§3.7) |
 
 ---
 
@@ -928,10 +1123,10 @@ existing target and no budget was raised.
 
 | Item | Why it blocks | Recommendation |
 |---|---|---|
-| Remaining Phase 1 | This foreground-efficiency slice is the only authorised increment | Review this increment; then authorise notifications/CI/soak |
-| Notifications and CI | Not implemented; criteria 13–15 remain partial | Next bounded slice, with the 2 s foreground baseline tracked |
-| Panel-open memory | 279.7 MB p95 when the Memory Investigator is explicitly opened; no foreground memory budget exists | Decide whether an on-demand investigation view needs a gate before adding one |
-| Physical sleep/resume and physical tray interaction | Not safely automatable here | Manual acceptance before claiming those paths |
+| Remaining Phase 1 | This acceptance gate is the only authorised increment | Review §3.7; then authorise the notification milestone |
+| Notifications and hosted CI | Notification code is not implemented; CI has not executed on GitHub | Next bounded slice, with the 2 s foreground baseline tracked |
+| Panel-open memory | 252.6–260.9 MB p95 when the Memory Investigator is explicitly opened; no foreground memory budget exists | Decide whether an on-demand investigation view needs a gate before adding one |
+| Physical sleep/resume and Windows logoff | Not safely automatable without disrupting the session | Run the manual procedure in §3.7 before claiming those paths |
 | Phase 3 write path | Requires separate approval | Approve the snooze action when reached |
 | Phase 4 sensors | Optional sidecar, MPL obligations, possible elevation | Decide at Phase 4 |
 
@@ -950,28 +1145,34 @@ existing target and no budget was raised.
   metadata is immutable per revision, but no historical data is discarded.
 - Batch p95 is sub-millisecond, but isolated host/Defender outliers of 16–27 ms
   occurred during the 24 h fill; they are reported, not averaged away.
-- Foreground default tree private memory is **200.8 MB p95** with the Memory
-  Investigator collapsed; opening it on demand costs **279.7 MB**. The panel is
-  no longer mounted off-screen. Five and thirty open/close cycles both moved the
-  tree by about **+7 MB**, a one-time allocator plateau rather than continuous
-  growth. No foreground memory gate exists yet.
-- "First data ready" is **1.55–1.76 s** (window 0.42–0.63 s, tray ready
-  0.34–0.49 s). The 1.5 s target in ARCHITECTURE is startup-to-tray and passes;
+- Foreground default tree private memory is **195.8 MB p95** with the Memory
+  Investigator collapsed; opening it on demand costs **252.6–260.9 MB**. The
+  panel is no longer mounted off-screen. Thirty open/close cycles moved the tree
+  by +8.96 MB once; 100 cycles moved it by +0.95 MB, a one-time allocator
+  plateau rather than continuous growth. No foreground memory gate exists yet.
+- "First data ready" is **1.55–1.69 s** (window 0.42–0.51 s, tray ready
+  0.36–0.38 s). The 1.5 s target in ARCHITECTURE is startup-to-tray and passes;
   no data-ready budget has been invented or silently substituted.
+- One lifecycle teardown in twenty took 10.1 s (three more took 1.1–3.6 s) and
+  one first-execution process probe measured 322 ms p95. Neither left an orphan
+  nor reproduced on later runs; both remain unexplained and are not averaged
+  away.
 - Physical disk writes were not measured. Process write counters are logical I/O
   (including IPC); database file sizes and WAL growth are the storage evidence.
 - Process history is memory-only and resets at gaps/restart; 157–158 protected
   processes are unavailable without elevation and are shown as null, not zero.
-- Notifications, security checks, remediation, autostart, CI, network capture and
-  macOS/Linux remain absent.
+- Notifications, security checks, remediation, autostart, hosted CI, network
+  capture and macOS/Linux remain absent. The Windows workflow is committed but
+  has not run on GitHub.
 - There is no audit table yet because there are no interventions. When one is
   added it must not share metric retention.
-- The tray icon and menu are created by Tauri, but only the tray host window was
-  asserted programmatically. Native menu interaction needs a manual pass.
-- Sleep/resume, Windows shutdown/logoff and a physical tray Quit are manual
-  acceptance items. The WAL was observed at 4.15 MB during the 24 h fill; its
-  steady-state bound depends on SQLite's auto-checkpoint and was not measured over
-  a wall-clock day.
+- Native tray Open and Quit passed 5/5 (one physical overflow right-click); the
+  tray host window and both menu items were asserted. Sleep/resume and Windows
+  logoff remain manual acceptance items; physical tray Quit is no longer one.
+- The WAL was observed at 4.15 MB during the 24 h fill; its steady-state bound
+  depends on SQLite's auto-checkpoint and was not measured over a wall-clock day.
+  SHM is a fixed 32,768 B transient file and is reported separately from the
+  main + WAL budget.
 - The env-gated status-file instrumentation remains in the shell for the
   measurement harness; it is not enabled in normal runs and must be removed or
   replaced by a trace sink before release hardening.

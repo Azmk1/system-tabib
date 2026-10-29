@@ -842,6 +842,14 @@ against a hypothetical 1.5 s target is reported as an observation; the recorded
 startup-to-tray target passes and was not changed. Full evidence:
 [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.6.
 
+**Acceptance measurement (2026-10-28, final production build):** background over
+**615.9 s**: **0.289 % one core / 0.0241 % total**, **12.54 MB private p95**,
+0 WebView2, 627 samples, 0 drops, 126 process passes (one 488 ms peak, last
+11.2 ms). SQLite ended at main 864,256 B + WAL 1,062,992 B + SHM 32,768 B; the
+25 MiB budget is main + WAL and is unchanged. Clean lifecycle rerun: close
+387–497 ms, Quit 542 ms, 0 survivors; native tray 5/5. Full evidence:
+[`docs/PROGRESS.md`](docs/PROGRESS.md) §3.7.
+
 ---
 
 ## 14. Test strategy
@@ -860,8 +868,10 @@ startup-to-tray target passes and was not changed. Full evidence:
 | UI | types + build; no E2E runner in Phase 1 | `tsc`, `vite build` |
 
 CI (Phase 1): Windows, `cargo fmt --check`, `cargo clippy -D warnings`,
-`cargo test`, `npm run build`. macOS/Linux are added when their adapters exist,
-not before.
+`cargo test`, `npm run build`, plus an assertion that `dist/index.html` exists.
+The workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml). A hosted
+run is still pending; local equivalents pass. macOS/Linux are added when their
+adapters exist, not before.
 
 ---
 
@@ -945,8 +955,9 @@ Status:
    `warming_up` instead of healthy on insufficient evidence. No root-cause claim.
 6. **Notifications — not started.** D5 policy approved; no delivery code.
 7. **Measured background budgets — done** for the process build (§17.5).
-8. **Tests and CI — partial.** All local checks, 87 tests and a 20-cycle soak
-   pass; no CI. Foreground tree memory regressed (below).
+8. **Tests and CI — local pass, hosted run pending.** All local checks, 89 tests,
+   two 20-cycle soaks and native tray interaction pass. The Windows workflow is
+   committed; no GitHub run has executed yet.
 
 Explicitly **not** in Phase 1: security auditing, any write action, elevation,
 autostart, GPU/thermal sensors, macOS/Linux.
@@ -971,8 +982,9 @@ Each step ends with a measurement or a test, not a demo.
 8. **Evidence of cost** — Windows CI, longer soak and a memory follow-up.
 
 The remaining risk is no longer the tray, the store boundary, the storage target
-or the process CPU cost. It is the **foreground tree-memory regression** from
-235–270 MB versus 198–214 MB, plus notifications and CI. CPU headroom is intact.
+or the process CPU cost. It is the **on-demand Memory Investigator cost**
+(252.6–260.9 MB), the unexplained 10.1 s teardown/488 ms process tail, and the
+unimplemented notifications plus hosted CI. CPU headroom is intact.
 
 ### 17.2 Spike result (verified)
 
@@ -1035,7 +1047,7 @@ and tree private memory ranges are **4.5–20.5 MB higher**; all runs remain und
 the 3 % CPU budget, but both increases are published. Full evidence:
 [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.4.
 
-### 17.5 Process investigation result (verified)
+### 17.5 Process investigation result (2026-10-27 baseline; superseded by §17.6)
 
 | Measurement | Result |
 |---|---|
@@ -1056,6 +1068,25 @@ the 3 % CPU budget, but both increases are published. Full evidence:
 The CPU and process-pass p95 targets are met on the final build. The 62.8 ms
 value was a cold second-pass transient in a 20-sample run; the 120-pass churn
 probe supersedes it while preserving the original result. **Default foreground
-tree memory is 200.8 MB**, down from the always-mounted 241.4 MB median; the
-explicit investigation view still costs 279.7 MB and has no gate. Full evidence:
+tree memory is 195.8 MB**, down from the always-mounted 241.4 MB median; the
+explicit investigation view costs 252.6–260.9 MB and has no gate. Full evidence:
 [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.6.
+
+### 17.6 Reliability/acceptance result (verified, with recorded misses)
+
+| Measurement | Result |
+|---|---|
+| Background, 615.9 s, production binary | **0.289 % one core / 0.0241 % total**; **12.54 MB private p95**; 0 WebView2; 627 samples; 0 drops |
+| Process passes, production run | 126; last 11.2 ms; **one 488.45 ms peak**; no UI-thread collection |
+| Process probes | 16.0 ms p95 / 28.1 ms max with churn; 16.8 ms / 33.0 ms without; one first churn run 321.9 ms p95 (preserved) |
+| SQLite at end | main 864,256 B; WAL 1,062,992 B; SHM 32,768 B; main+WAL 1,927,248 B; WAL-only growth 1,062,992 B |
+| 24 h projection (fill) | **19.22 MiB main / 22.69 MiB main+WAL**, 2.31 MiB headroom pre-checkpoint; target unchanged |
+| Lifecycle | 20/20 twice; clean rerun close 387–497 ms (p95 497), reopen 617–645 ms, Quit 542 ms, 0 survivors. Run 1 had one 10.1 s teardown (113 ms over the 10 s bound), recorded as a miss |
+| Native tray | **5/5**; both real menu items clicked; 217–234 ms Quit, exit 0, 0 survivors |
+| Production build | `npm run build:release` exit 0; bare release cargo exits 101 with an actionable `compile_error!` |
+| CI | Windows workflow committed; local fmt/clippy/89 tests/typecheck/build pass; hosted run pending |
+
+The 25 MiB budget still covers main + WAL; SHM is a transient 32,768 B index and
+is reported separately. The 10.1 s teardown is a recorded miss of the 10 s bound;
+the 488 ms pass is a max outlier below the p95 position, not a p95 miss. Neither
+changed a budget. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.7.

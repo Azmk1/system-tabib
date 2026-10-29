@@ -869,3 +869,48 @@ tray-ready target remains 0.34–0.49 s. Startup window time was 416–632 ms ac
 six launches. The system collector no longer incurs a second process walk at
 startup. The 150 ms retry is bounded to the empty state and stops as soon as the
 first sample arrives (at most 20 attempts); no unbounded polling was introduced.
+
+## ADR-043 — Acceptance gate: explicit production build, five-column SQLite accounting, Windows CI and native tray verification
+
+**Context.** The acceptance gate exposed four ways a measured result could be
+mistaken for a passing one. Tauri CLI 2.12 does not add this app's
+`custom-protocol` feature automatically, so a plain `cargo build --release` can
+produce a binary that points at the dev server. The older measurement script
+named `total = main + WAL + SHM` as “combined”, which made 528,384 + 391,432
+appear to disagree with 952,584. CI was absent. Tray Quit and Open had only been
+exercised through equivalent application functions, not the native menu.
+
+**Decision.**
+
+- Make `npm run build:release` the canonical command and add a release-only
+  `compile_error!` when `custom-protocol` is absent. CI builds the frontend and
+  asserts `dist/index.html` exists. Do not rely on the CLI adding an app-defined
+  feature.
+- Record `mainBytes`, `walBytes`, `shmBytes`, `mainWalBytes` and `allFilesBytes`
+  from one directory snapshot, and label the 25 MiB budget explicitly as
+  main + WAL. SHM is transient and outside telemetry storage. Do not change the
+  target.
+- Add a lean `windows-latest` workflow for fmt, clippy, tests, typecheck and the
+  production frontend build. It is not a release pipeline and does not sign or
+  deploy.
+- Treat the native tray menu as the acceptance path for Open and Quit. Clicking
+  the real menu is not equivalent to calling the same handler from a test.
+- Leave physical sleep/resume, logoff and Task Manager comparison as explicitly
+  documented manual procedures until executed; do not simulate them.
+
+**Rejected:** relying on the Tauri CLI feature default; counting SHM as durable
+history or raising the 25 MiB budget; calling logical process I/O physical SSD
+writes; treating a 10 s teardown outlier or a 322 ms first-execution probe as a
+pass; adding a large CI framework, deployment or signing; treating a tray
+handler call as a native interaction; automating sleep/logoff during the active
+dev session.
+
+**Consequences.** The production binary is 4,680,192 B with SHA-256
+`6cd8dcc68824819e9b5eb4a778f0f66fa65f03fc68266aea25d473a8f33755a1`; plain
+release cargo fails with an actionable message. Main + WAL remains **22.69 MiB
+pre-checkpoint / 19.22 MiB post-checkpoint** per 24 h, with 2.31 / 5.78 MiB
+headroom. Native tray interaction passed 5/5. The final endurance, lifecycle,
+latency and foreground results are recorded in `docs/PROGRESS.md` §3.7. The
+build command reproducibly selects the production configuration; it does not
+promise a bit-for-bit identical PE hash (a comment-only rebuild changed it).
+Hosted CI, physical sleep/logoff and Task Manager capture remain open.

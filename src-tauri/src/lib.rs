@@ -10,6 +10,14 @@
 //! deliberately absent. The env-gated status file is measurement tooling, not
 //! product code, and is marked `spike:` below.
 
+// A release binary without this feature still loads `build.devUrl`; require the
+// feature explicitly so a plain cargo release cannot be mistaken for a
+// distributable build. `npm run build:release` enables it.
+#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
+compile_error!(
+    "release builds must enable `custom-protocol`; use `npm run build:release` or `cargo build --release --features custom-protocol`"
+);
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

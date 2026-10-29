@@ -97,17 +97,29 @@ history and explicit gaps/unavailable states. Process data stays in memory, so
 the 25 MiB system-telemetry budget is untouched. Evidence: `docs/PROGRESS.md`
 §3.5.
 
+**Reliability/acceptance gate (complete):** the canonical
+`npm run build:release` embeds the frontend and a bare release cargo build is
+rejected; SQLite now reports main, WAL and SHM separately (the 32,768 B
+“combined” difference was SHM, not a checkpoint mismatch); native tray Open and
+Quit passed 5/5; a lean Windows CI workflow is committed; and the 615.9 s
+background run measured **0.289 % one core / 12.54 MB private p95 / 0 WebView2**.
+One lifecycle run had a 10.1 s teardown (113 ms over the 10 s bound) and one
+process pass peaked at 488 ms; both are recorded, not averaged away. Evidence:
+`docs/PROGRESS.md` §3.7.
+
 **Remaining Phase 1 (not authorised / partial):**
 
 - Adaptive 1–5 s sampling with hysteresis. Configurable intervals and gap-aware
   rule windows are done; the automatic policy is not.
 - Critical-only notifications with per-rule cooldown, global rate limit and a
   "why no notification?" explanation.
-- CI on Windows, a longer process soak, and the runtime network capture.
-- Foreground default tree memory is now 200.8 MB p95 with the Memory Investigator
-  collapsed (241.4 MB when it was always mounted). Opening the investigation view
-  on demand costs 279.7 MB; no foreground memory gate exists yet. Five and thirty
-  open/close cycles both added ~7 MB once, not continuously.
+- A hosted CI run and the runtime network capture. The Windows workflow is
+  committed and its local equivalent passes; the longer process soak is now the
+  615 s acceptance run.
+- Foreground default tree memory is **195.8 MB p95** with the Memory Investigator
+  collapsed. Opening the investigation view on demand costs **260.9 MB**; no
+  foreground memory gate exists. Thirty open/close cycles added +8.96 MB once;
+  100 cycles added +0.95 MB, so this is a plateau, not continuous growth.
 
 **Gate:**
 
@@ -115,27 +127,35 @@ the 25 MiB system-telemetry budget is untouched. Evidence: `docs/PROGRESS.md`
    ≤ 100 MB private; zero `msedgewebview2.exe` children after 10 s.
    **Verified: storage build over 605.9 s — 0.036 % of one core, 12.40 MB, zero
    processes. Process build over 303.3 s — 0.294 % / 13.47 MB, zero processes.
-   Final foreground-efficiency build over 302.6 s — 0.289 % / 11.58 MB, zero
-   processes; a full 10-minute process-build run remains to be repeated.**
+   Acceptance build over 615.9 s — 0.289 % / 12.54 MB, zero processes, 627
+   samples, 0 drops.**
 2. Close → reopen → quit loop × 20 leaves no orphan process and no orphan thread;
-   quit completes in < 2 s. **Verified with process sampling: 20/20, 412 ms
-   close, 642–649 ms reopen, 561 ms quit, exit 0, no WebView2 survivors.**
+   quit completes in < 2 s. **Verified twice: 20/20 both runs, exit 0, zero
+   survivors. Run 1 close 427–10,113 ms (four cycles >1 s), quit 551 ms; the clean
+   rerun close 387–497 ms (p95 497), reopen 617–645 ms, quit 542 ms. Native tray
+   Open/Quit passed 5/5, 217–234 ms native quit.**
 3. History survives restart; rows older than 24 h are gone within 5 min; DB
    ≤ 25 MiB/day; system tick p95 < 5 ms with process sampling.
    **Pass on storage/restart/retention: 19.22 MiB/day (22.69 MiB with WAL).**
-   The process pass is independent and does not run on the UI thread: **18.1 ms
-   p95 / 27.4 ms max over 120 release passes with churn**, replacing the earlier
-   20-pass 62.8 ms transient. The prior system tick 666 µs avg / 1.361 ms peak
-   remains the last direct tick measurement. Startup to the window was 416–632 ms
-   and tray-ready 341–491 ms across six launches, below the 1.5 s target.
+   The process pass is independent and does not run on the UI thread: **16.0 ms
+   p95 / 28.1 ms max over 120 release passes with churn** and 16.8 ms p95
+   without churn. One first-run churn probe measured 322 ms p95 and one final
+   endurance pass peaked at 488 ms; both are preserved as intermittent host/OS
+   tails, not p95 misses, and no pass ran on the UI thread. The prior system tick
+   666 µs avg / 1.361 ms peak remains the last direct tick measurement. Startup
+   to the window was 418–512 ms and tray-ready 357–380 ms across six launches,
+   below the 1.5 s target; first data was 1.55–1.69 s, which misses a
+   hypothetical 1.5 s data-ready target.
 4. A single-sample spike, a brief burst and a sleep/resume gap each produce no
    finding; tests prove both. **Verified in deterministic tests: gap, explicit
    gap metadata, backward clock and interval change; physical sleep is manual.**
 5. A critical finding produces exactly one notification in 30 min; warnings never
    notify. **Not started (D5 approved).**
 6. `cargo fmt`, `clippy -D warnings`, `cargo test`, `tsc`, `vite build` all clean;
-   no runtime network connection (verified, not assumed). **Local checks clean;
-   no CI; network capture still open.**
+   no runtime network connection (verified, not assumed). **Local equivalents
+   clean on Windows: 89 tests, fmt, clippy, typecheck and production build. The
+   Windows workflow is committed; a hosted run has not been executed. Network
+   capture still open.**
 7. Every finding in the UI shows evidence, window, confidence basis, limitations
    and source. **Verified: every system and process `Evidence` row carries a
    collector/API source; the dashboard renders it.**

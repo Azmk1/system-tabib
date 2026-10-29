@@ -87,13 +87,14 @@ Requirements: Rust 1.98 (MSVC), Node 24, MSVC Build Tools 2022, WebView2
 
 ```sh
 npm install
-npm run tauri dev                 # hot-reloading desktop app
-npm run tauri build -- --no-bundle # target/release/system-doctor.exe
+npm run tauri dev                  # hot-reloading desktop app
+npm run build:release              # target/release/system-doctor.exe
 ```
 
-> A bare `cargo build` produces a binary that points at the dev server. Tauri
-> embeds the frontend only with the `custom-protocol` feature, which the Tauri CLI
-> supplies (ADR-016).
+> `build:release` is `tauri build --no-bundle --features custom-protocol`. The
+> feature is what embeds the frontend; Tauri CLI 2.12 does not add this app's
+> feature automatically. A bare `cargo build --release` is rejected at compile
+> time so it cannot be mistaken for a distributable binary (ADR-016/043).
 
 ## Checks
 

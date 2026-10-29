@@ -43,21 +43,32 @@ function Get-ProcessCpuSeconds {
 
 function Get-StoreSizes {
     if (-not $env:LOCALAPPDATA) {
-        return [ordered]@{ main = [uint64]0; wal = [uint64]0; shm = [uint64]0; total = [uint64]0 }
+        return [ordered]@{
+            main = [uint64]0; wal = [uint64]0; shm = [uint64]0
+            mainWal = [uint64]0; all = [uint64]0; measuredAt = $null
+        }
     }
     $dbPath = Join-Path (Join-Path $env:LOCALAPPDATA 'SystemDoctor') 'metrics.db'
-    $sizeOf = {
-        param([string]$Path)
-        if (Test-Path -LiteralPath $Path) { [uint64](Get-Item -LiteralPath $Path).Length } else { [uint64]0 }
+    $dir = Split-Path -Parent $dbPath
+    # One directory snapshot, so the three companion files are read together
+    # rather than straddling a writer flush.
+    $files = @{}
+    if (Test-Path -LiteralPath $dir) {
+        Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'metrics.db*' } |
+            ForEach-Object { $files[$_.Name] = [uint64]$_.Length }
     }
-    $main = & $sizeOf $dbPath
-    $wal = & $sizeOf "$dbPath-wal"
-    $shm = & $sizeOf "$dbPath-shm"
+    $main = if ($files.ContainsKey('metrics.db')) { $files['metrics.db'] } else { [uint64]0 }
+    $wal = if ($files.ContainsKey('metrics.db-wal')) { $files['metrics.db-wal'] } else { [uint64]0 }
+    $shm = if ($files.ContainsKey('metrics.db-shm')) { $files['metrics.db-shm'] } else { [uint64]0 }
+    $mainWal = $main + $wal
     return [ordered]@{
         main = $main
         wal = $wal
         shm = $shm
-        total = ($main + $wal + $shm)
+        mainWal = $mainWal
+        all = ($mainWal + $shm)
+        measuredAt = (Get-Date).ToString('o')
     }
 }
 
@@ -77,7 +88,19 @@ function Get-TreeMemoryMb {
 }
 
 $previousArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+$previousStatus = $env:SYSTEM_DOCTOR_SPIKE_STATUS
+$statusPath = Join-Path $env:TEMP 'system-doctor-spike-status.json'
+Remove-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+$env:SYSTEM_DOCTOR_SPIKE_STATUS = $statusPath
+
+$exeInfo = Get-Item -LiteralPath $exePath
+$binaryInfo = [ordered]@{
+    path = $exePath
+    bytes = [uint64]$exeInfo.Length
+    sha256 = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    lastWriteTimeUtc = $exeInfo.LastWriteTimeUtc.ToString('o')
+}
 
 $app = $null
 $second = $null
@@ -105,6 +128,7 @@ try {
         Start-Sleep -Seconds 1
     }
     $samplesBefore = Get-EngineSamples -DevToolsPort $Port
+    $statusBefore = Read-SpikeStatus $statusPath
 
     if ($Mode -eq 'background') {
         $null = Send-CloseToDashboard -ProcessId $app.Id
@@ -138,6 +162,7 @@ try {
         }
     }
 
+    $measurementStartedAt = (Get-Date).ToString('o')
     $measureWatch = [System.Diagnostics.Stopwatch]::StartNew()
     while ($measureWatch.Elapsed.TotalSeconds -lt $Seconds) {
         $app.Refresh()
@@ -149,11 +174,13 @@ try {
         Start-Sleep -Seconds 10
     }
     $elapsed = $measureWatch.Elapsed.TotalSeconds
+    $measurementEndedAt = (Get-Date).ToString('o')
 
     $app.Refresh()
     $cpuEnd = Get-ProcessCpuSeconds -ProcessId $app.Id
     $ioEnd = Get-ProcessIoCumulative -ProcessId $app.Id
     $dbEnd = Get-StoreSizes
+    $statusAfter = Read-SpikeStatus $statusPath
 
     # Capture the closed-window process state before reopening to read the UI.
     $webviewsAtMeasurementEnd = @(Get-AppWebViewProcessIds).Count
@@ -255,12 +282,30 @@ try {
     $processor = Get-CimInstance Win32_Processor | Select-Object -First 1
     $os = Get-CimInstance Win32_OperatingSystem
     $powerPlan = (powercfg /getactivescheme 2>$null) -join ''
+    $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+
+    $mainGrowth = [int64]($dbEnd.main - $dbStart.main)
+    $walGrowth = [int64]($dbEnd.wal - $dbStart.wal)
+    $shmGrowth = [int64]($dbEnd.shm - $dbStart.shm)
+    $mainWalGrowth = [int64]($dbEnd.mainWal - $dbStart.mainWal)
+    $allGrowth = [int64]($dbEnd.all - $dbStart.all)
+    $bytesPerSample = if ($null -ne $samplesDelta -and $samplesDelta -gt 0) {
+        [Math]::Round($mainWalGrowth / $samplesDelta, 1)
+    } else { $null }
 
     $result = [ordered]@{
         mode = $Mode
         startedAt = $startedAt
+        measurementStartedAt = $measurementStartedAt
+        measurementEndedAt = $measurementEndedAt
+        finishedAt = (Get-Date).ToString('o')
         exe = $exePath
+        binary = $binaryInfo
         sampledSeconds = [Math]::Round($elapsed, 1)
+        uninterruptedSeconds = [Math]::Round($elapsed, 1)
+        interruptions = @()
         warmupSeconds = $Warmup
         environment = [ordered]@{
             os = "$($os.Caption) $($os.Version) build $($os.BuildNumber)"
@@ -268,6 +313,7 @@ try {
             logicalProcessors = $logical
             powerPlan = $powerPlan
             rust = (& rustc --version)
+            elevated = $elevated
         }
         startupMs = $startupMs
         host = [ordered]@{
@@ -289,17 +335,30 @@ try {
             webviewWriteBytes = [uint64]$webviewWriteBytes
         }
         database = [ordered]@{
+            measuredAtStart = $dbStart.measuredAt
+            measuredAtEnd = $dbEnd.measuredAt
             mainBytesStart = [uint64]$dbStart.main
             mainBytesEnd = [uint64]$dbEnd.main
             walBytesStart = [uint64]$dbStart.wal
             walBytesEnd = [uint64]$dbEnd.wal
+            shmBytesStart = [uint64]$dbStart.shm
             shmBytesEnd = [uint64]$dbEnd.shm
-            mainGrowthBytes = [int64]($dbEnd.main - $dbStart.main)
-            walGrowthBytes = [int64]($dbEnd.wal - $dbStart.wal)
-            totalBytesStart = [uint64]$dbStart.total
-            totalBytesEnd = [uint64]$dbEnd.total
-            totalGrowthBytes = [int64]($dbEnd.total - $dbStart.total)
+            mainWalBytesStart = [uint64]$dbStart.mainWal
+            mainWalBytesEnd = [uint64]$dbEnd.mainWal
+            allFilesBytesStart = [uint64]$dbStart.all
+            allFilesBytesEnd = [uint64]$dbEnd.all
+            mainGrowthBytes = $mainGrowth
+            walGrowthBytes = $walGrowth
+            shmGrowthBytes = $shmGrowth
+            mainWalGrowthBytes = $mainWalGrowth
+            allFilesGrowthBytes = $allGrowth
+            bytesPerSample = $bytesPerSample
+            budgetNote = '25 MiB budget covers main + WAL; SHM is transient and excluded'
         }
+        store = if ($null -ne $statusAfter) { $statusAfter.store } else { $null }
+        processes = if ($null -ne $statusAfter) { $statusAfter.processes } else { $null }
+        engineSamplesAtEnd = if ($null -ne $statusAfter) { $statusAfter.samples } else { $null }
+        rowsBefore = if ($null -ne $statusBefore -and $null -ne $statusBefore.store) { $statusBefore.store.rows } else { $null }
         ui = [ordered]@{
             samplesBefore = $samplesBefore
             samplesAfter = $samplesAfter
@@ -339,5 +398,10 @@ finally {
         Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
     } else {
         $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previousArgs
+    }
+    if ($null -eq $previousStatus) {
+        Remove-Item Env:SYSTEM_DOCTOR_SPIKE_STATUS -ErrorAction SilentlyContinue
+    } else {
+        $env:SYSTEM_DOCTOR_SPIKE_STATUS = $previousStatus
     }
 }
