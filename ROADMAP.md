@@ -40,7 +40,8 @@ were approved as recommended (see **Decisions** below).
 **Decisions:** D2 (extend the dashboard), D5 (critical-only silent notifications,
 30 min cooldown, 5/hour cap, quiet hours off) and D6 (autostart off; explicit
 opt-in in Phase 2) were **approved after the spike review** (2026-10-26). See
-`ARCHITECTURE.md` §16.2. D5/D6 remain unimplemented.
+`ARCHITECTURE.md` §16.2. D5 is implemented by the critical-notification
+increment; D6 autostart remains unimplemented.
 
 ---
 
