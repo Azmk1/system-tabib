@@ -27,6 +27,7 @@ pub mod processes;
 pub mod rules;
 pub mod service;
 pub mod storage;
+pub mod storage_plan;
 
 pub use config::MonitorConfig;
 pub use diagnosis::{

@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
 # No sysinfo, no windows, no rusqlite, no tauri. Platform adapters depend on
 # core, never the other way around.
 

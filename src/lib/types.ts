@@ -276,6 +276,13 @@ export interface DashboardState {
 }
 
 export type ScanState = 'idle' | 'running' | 'complete' | 'cancelled' | 'failed';
+export type ScanTermination =
+  | 'completed'
+  | 'cancelled'
+  | 'entry_limit'
+  | 'duration_limit'
+  | 'depth_limit'
+  | 'failed';
 
 export interface ScanProgress {
   state: ScanState;
@@ -294,13 +301,23 @@ export type CandidateRisk =
   | 'protected_or_sensitive'
   | 'unknown';
 
+export type RegenerationEffort = 'trivial' | 'moderate' | 'expensive' | 'unknown';
+export type StorageConfidence = 'low' | 'medium' | 'high';
+
+export interface FileIdentity {
+  volumeSerial: number;
+  fileId: string;
+}
+
 export interface StorageClassification {
   risk: CandidateRisk;
-  confidence: string;
+  confidence: StorageConfidence;
   reason: string;
   limitations: string;
   impact: string;
   regeneration: string;
+  regenerationEffort: RegenerationEffort;
+  requiresManualReview: boolean;
 }
 
 export interface StorageCandidate {
@@ -308,6 +325,12 @@ export interface StorageCandidate {
   kind: string;
   logicalBytes: number;
   allocatedBytes: number | null;
+  files: number;
+  modifiedAtUnixMs: number | null;
+  identity: FileIdentity | null;
+  incomplete: boolean;
+  linkedFiles: number;
+  linkTrackingLimited: boolean;
   classification: StorageClassification;
 }
 
@@ -334,15 +357,28 @@ export interface CategorySize {
 
 export interface VolumeCapacity {
   totalBytes: number;
+  usedBytes: number;
   availableBytes: number;
   totalFreeBytes: number;
+}
+
+export interface ScanLimitsReport {
+  maxEntries: number;
+  maxDurationMs: number;
+  maxLinkEntries: number;
+  maxDepth: number;
 }
 
 export interface StorageScanResult {
   root: string;
   state: ScanState;
+  termination: ScanTermination;
   complete: boolean;
+  startedAtUnixMs: number;
+  finishedAtUnixMs: number;
   durationMs: number;
+  limits: ScanLimitsReport;
+  rootIdentity: FileIdentity | null;
   volume: VolumeCapacity | null;
   filesExamined: number;
   directoriesExamined: number;
@@ -366,4 +402,119 @@ export interface StorageScanResult {
 export interface StorageStatus {
   progress: ScanProgress;
   result: StorageScanResult | null;
+}
+
+export type RevalidationStatus =
+  | 'current'
+  | 'changed'
+  | 'missing'
+  | 'inaccessible'
+  | 'partial'
+  | 'not_checked';
+
+export interface RevalidationRecord {
+  path: string;
+  checkedAtUnixMs: number;
+  status: RevalidationStatus;
+  identityMatched: boolean;
+  observedLogicalBytes: number;
+  observedAllocatedBytes: number | null;
+  note: string;
+}
+
+export interface PlanExclusion {
+  path: string;
+  reason: string;
+}
+
+export interface StoragePlanRequest {
+  selectedPaths: string[];
+  excluded: PlanExclusion[];
+  revalidations: RevalidationRecord[];
+}
+
+export interface PlanObserved {
+  logicalBytes: number;
+  allocatedBytes: number | null;
+  files: number;
+  incomplete: boolean;
+  linkedFiles: number;
+  linkTrackingLimited: boolean;
+  modifiedAtUnixMs: number | null;
+}
+
+export interface ReclaimEstimate {
+  lowBytes: number;
+  highBytes: number;
+  basis: string;
+  uncertainty: string[];
+}
+
+export interface PlanCandidate {
+  path: string;
+  kind: string;
+  risk: CandidateRisk;
+  confidence: StorageConfidence;
+  evidence: string;
+  impact: string;
+  regeneration: string;
+  regenerationEffort: RegenerationEffort;
+  limitations: string;
+  requiresManualReview: boolean;
+  identity: FileIdentity | null;
+  observed: PlanObserved;
+  reclaim: ReclaimEstimate;
+  revalidation: RevalidationRecord | null;
+}
+
+export interface PlanScan {
+  root: string;
+  complete: boolean;
+  termination: ScanTermination;
+  volume: VolumeCapacity | null;
+  filesExamined: number;
+  directoriesExamined: number;
+  logicalBytes: number;
+  allocatedBytes: number;
+  inaccessible: number;
+  duplicateLinks: number;
+  issues: string[];
+}
+
+export interface PlanReclaim {
+  lowBytes: number;
+  upperBytes: number;
+  confirmedBytes: number;
+  basis: string;
+}
+
+export interface StoragePlan {
+  schemaVersion: number;
+  tool: string;
+  readOnly: boolean;
+  generatedAtUnixMs: number;
+  appVersion: string;
+  scan: PlanScan;
+  candidates: PlanCandidate[];
+  excluded: PlanExclusion[];
+  reclaim: PlanReclaim;
+  warnings: string[];
+  limitations: string[];
+}
+
+export interface PlanValidation {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  schemaVersion: number;
+  candidateCount: number;
+  scanRoot: string;
+  scanComplete: boolean;
+  reclaim: PlanReclaim | null;
+}
+
+export interface ExportedPlan {
+  path: string;
+  bytes: number;
+  generatedAtUnixMs: number;
 }

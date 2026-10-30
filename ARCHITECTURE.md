@@ -688,27 +688,52 @@ length and directory-entry allocation are accumulated separately. Inaccessible
 and vanished directories set `complete = false` and produce an explicit partial
 result.
 
-Bounds: 4,000,000 entries, 15 minutes, depth 256, 200,000 entries per directory
-and 2,000,000 tracked link IDs. The duration guard is checked while walking,
-not only at the end. Retained output is capped at 512 folders, 200
-files, 100 candidates and 20 issues; progress is published at most every 250 ms.
-The UI polls every 600 ms only while a scan runs. Classification uses names plus
-project markers or environment files (for example `package.json`, `Cargo.toml`,
-`pyvenv.cfg`), never names alone; Docker data is labelled protected, and
-archives/installers are "needs review", never safe to delete. No deletion,
-move, prune or elevation path exists.
+Phase 2B made the hot path scale without weakening those rules. The scanner no
+longer calls the wall clock or builds a path string per entry, all retained
+lists are bounded top-N heaps rather than re-sorted vectors, link IDs use a
+compact open-addressed set (8 B/slot), directory buffers are recycled, and the
+former 200,000-entry per-directory cap is gone so one large folder cannot turn a
+complete volume into a partial one. Work is bounded by 8,000,000 entries, 15
+minutes (checked during the walk) and depth 256, with 4,000,000 tracked link
+IDs. Retained output is still 512 folders, 200 files, 100 candidates and 20
+issues; progress is published at most every 250 ms and the UI polls every 600 ms
+only while a scan runs. The scanner reports an explicit termination reason
+(`completed`, `cancelled`, `entry_limit`, `duration_limit`, `depth_limit`,
+`failed`); `complete` additionally requires no unreadable or vanished folders
+and no link-tracking limit. An incomplete scan is labelled partial everywhere
+and is never reconciled to volume-used bytes as if it were a full inventory.
 
-Real-machine result: a 27.16 s `C:\Windows` scan examined 220,731 files and
-203,366 folders, deduplicated 64,263 hard links and reported 51 unreadable
-folders as partial. A whole-volume `C:\` scan reached the 4 M-entry cap after
-466.6 s (2.65 M files / 1.19 M folders), 590 unreadable folders and 22,794
-skipped reparse points; it is labelled partial and is not reconciled to used
-space. CPU was 97.9% of one core during the scan (an on-demand
-cost), tree private memory 276.8 MB p95 with the dashboard open, and 0.46% of one
-core after the terminal state; cancellation returned to 1.91%. A closed-dashboard
-control run stayed at 0.387% / 11.33 MB (0.49% / 11.12 MB on the preceding
-build). Full evidence: `docs/PROGRESS.md` top
-section.
+Classification uses names plus project markers or environment files (for
+example `package.json`, `Cargo.toml`, `pyvenv.cfg`), never names alone; Docker
+data is labelled protected, and archives/installers are "needs review", never
+safe to delete. No deletion, move, prune or elevation path exists.
+
+### 8.2 Cleanup plans (Phase 2B)
+
+The plan is a deterministic review document, not an action. `doctor-core`
+builds schema v1 from the scanned candidates: selected paths only, nested
+candidates counted once at the shallowest selected path, exclusions, evidence,
+confidence, risk, consequences, regeneration effort, limitations, a reclaim
+range (`low` is zero when coverage or hard-link accounting is uncertain) and
+bounded revalidation records. The JSON has `deny_unknown_fields`, a size cap,
+path validation, duplicate/nesting checks and a seven-day staleness warning; it
+contains no command or executable instruction. The Tauri shell writes it only to
+the app-local `plans/` directory using a same-directory temporary file, flush,
+`sync_all` and rename, and it is never uploaded. Revalidation is bounded to 50
+candidates and 45 s per request; a directory is re-walked with a 500,000-entry /
+5 s budget, and a file candidate is checked by metadata only. The dashboard can
+filter, select, exclude, preview, revalidate, validate imported JSON and export;
+it has no Delete, Execute, Clean Now or automatic-remediation control.
+
+Real-machine Phase 2B result: the warm release app scan of `C:\` finished in
+**398.4 s** (2,664,079 files / 1,479,494 folders), with no entry, link or
+duration cap and an explicitly partial 590 unreadable folders; tree-private
+memory was 262.29 MB p95 / 283.34 MB max and CPU 54.29% of one core. The Phase 2A
+baseline was a 27.16 s `C:\Windows` scan (220,731 files / 203,366 folders,
+64,263 hard links deduplicated, 51 unreadable folders) and a whole-volume `C:\`
+scan that hit the 4 M-entry cap after 466.6 s at 317.3 MB private max. A cold 2B
+example took 613.9 s, so the before/after comparison is cache-sensitive and is
+reported rather than averaged. Full evidence: `docs/PROGRESS.md` top section.
 
 ---
 

@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use doctor_core::storage::{CandidateRisk, ScanResult, ScanState, StorageCandidate};
-use doctor_platform::{ScanLimits, StorageScanHandle, scan_once};
+use doctor_core::storage::{
+    CandidateRisk, ScanResult, ScanState, ScanTermination, StorageCandidate,
+};
+use doctor_platform::{ScanLimits, StorageScanHandle, revalidate_candidate, scan_once};
 
 struct Fixture {
     root: PathBuf,
@@ -171,8 +173,10 @@ fn entry_limit_truncates_without_claiming_completeness() {
     };
     let result = scan_once(&fixture.root, limits, Arc::new(AtomicBool::new(false)));
     assert_eq!(result.state, ScanState::Complete);
+    assert_eq!(result.termination, ScanTermination::EntryLimit);
     assert!(result.truncated);
     assert!(!result.complete);
+    assert_eq!(result.limits.max_entries, 5);
     assert!(
         result
             .issues
@@ -278,12 +282,127 @@ fn duration_limit_stops_the_scan_as_partial() {
         Arc::new(AtomicBool::new(false)),
     );
     assert_eq!(result.state, ScanState::Complete);
+    assert_eq!(result.termination, ScanTermination::DurationLimit);
     assert!(result.truncated, "a zero duration budget must truncate");
     assert!(!result.complete);
     assert!(
         result.issues.iter().any(|issue| issue.contains("duration")),
         "missing duration issue: {:?}",
         result.issues
+    );
+}
+
+#[test]
+fn limits_and_volume_accounting_are_explicit() {
+    let fixture = Fixture::new("limits-report");
+    fixture.file("one.bin", 10);
+    let result = scan(&fixture.root);
+    assert_eq!(result.termination, ScanTermination::Completed);
+    assert_eq!(result.limits.max_entries, 8_000_000);
+    assert_eq!(result.limits.max_duration_ms, 900_000);
+    assert_eq!(result.limits.max_link_entries, 4_000_000);
+    assert_eq!(result.limits.max_depth, 256);
+    let volume = result.volume.expect("volume");
+    assert_eq!(
+        volume.used_bytes.saturating_add(volume.total_free_bytes),
+        volume.total_bytes
+    );
+    assert!(volume.available_bytes <= volume.total_free_bytes);
+}
+
+#[test]
+fn app_caches_are_reported_only_inside_app_data() {
+    let fixture = Fixture::new("app-cache");
+    fixture.file(
+        "Users\\someone\\AppData\\Local\\Vendor\\Cache\\blob.bin",
+        2_048,
+    );
+    fixture.file("projects\\Vendor\\Cache\\blob.bin", 1_024);
+
+    let result = scan(&fixture.root);
+    let cache = candidate(&result, "Users\\someone\\AppData\\Local\\Vendor\\Cache")
+        .expect("app cache candidate");
+    assert_eq!(cache.kind, "app_cache");
+    assert_eq!(cache.classification.risk, CandidateRisk::NeedsReview);
+    assert!(cache.classification.requires_manual_review);
+    assert!(
+        candidate(&result, "projects\\Vendor\\Cache").is_none(),
+        "a cache name outside application data is not enough evidence"
+    );
+}
+
+#[test]
+fn thousands_of_directories_keep_retention_bounded() {
+    let fixture = Fixture::new("many-dirs");
+    for index in 0..3_000 {
+        fixture.file(&format!("dir-{index:04}\\file.bin"), 8);
+    }
+    let result = scan(&fixture.root);
+    assert_eq!(result.state, ScanState::Complete);
+    assert_eq!(result.files_examined, 3_000);
+    assert!(result.folders.len() <= doctor_core::storage::MAX_FOLDERS);
+    assert!(result.files.len() <= doctor_core::storage::MAX_FILES);
+}
+
+#[test]
+fn a_scan_survives_concurrent_creation_and_deletion() {
+    let fixture = Fixture::new("churn");
+    for index in 0..800 {
+        fixture.file(&format!("churn\\seed-{index:04}.bin"), 32);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let root = fixture.root.clone();
+    let worker_stop = Arc::clone(&stop);
+    let worker = std::thread::spawn(move || {
+        let mut index = 0u64;
+        while !worker_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let path = root.join("churn").join(format!("churn-{}.tmp", index % 40));
+            let _ = fs::write(&path, vec![b'x'; 64]);
+            if index.is_multiple_of(3) {
+                let _ = fs::remove_file(&path);
+            }
+            index += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let result = scan(&fixture.root);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    worker.join().expect("churn worker");
+    assert!(matches!(
+        result.state,
+        ScanState::Complete | ScanState::Cancelled | ScanState::Failed
+    ));
+    assert!(!result.complete || result.issues.is_empty());
+}
+
+#[test]
+fn revalidation_detects_current_changed_and_missing_candidates() {
+    let fixture = Fixture::new("revalidate");
+    fixture.file("project\\package.json", 20);
+    fixture.file("project\\node_modules\\pkg\\index.js", 1_000);
+    let result = scan(&fixture.root);
+    let target = candidate(&result, "project\\node_modules")
+        .expect("node_modules candidate")
+        .clone();
+
+    let current = revalidate_candidate(&fixture.root, &target, 1);
+    assert_eq!(
+        current.status,
+        doctor_core::storage_plan::RevalidationStatus::Current
+    );
+
+    fixture.file("project\\node_modules\\pkg\\large.bin", 2 * 1024 * 1024);
+    let changed = revalidate_candidate(&fixture.root, &target, 2);
+    assert_eq!(
+        changed.status,
+        doctor_core::storage_plan::RevalidationStatus::Changed
+    );
+
+    fs::remove_dir_all(fixture.root.join("project\\node_modules")).expect("remove candidate");
+    let missing = revalidate_candidate(&fixture.root, &target, 3);
+    assert_eq!(
+        missing.status,
+        doctor_core::storage_plan::RevalidationStatus::Missing
     );
 }
 

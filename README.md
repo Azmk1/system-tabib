@@ -7,7 +7,7 @@ No accounts. No cloud. No telemetry. No AI. No network code.
 
 ## Status
 
-**Phase 0 — approved with revisions. Phase 1 — implemented with recorded acceptance gaps. Phase 2A Storage Investigator v1 — implemented, awaiting review.**
+**Phase 0 — approved with revisions. Phase 1 — implemented with recorded acceptance gaps. Phase 2A Storage Investigator v1 — complete. Phase 2B scalable scan and cleanup planning — implemented, awaiting review.**
 The design covers the tray-resident monitor, 24-hour local history,
 evidence-based diagnosis, security posture, and a consent-gated remediation
 pipeline. See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SAFETY.md`](SAFETY.md),
@@ -48,10 +48,14 @@ explicit policy and decision log. Security checks and remediation remain absent.
   volume. A dedicated cancellable worker enumerates through Win32 directory
   handles, skips junctions/reparse points and cloud placeholders without
   hydrating them, deduplicates hard links by file ID, and reports logical versus
-  allocated size separately. The dashboard browses the largest folders and
-  files, file-type categories, and development-artifact candidates with
-  confidence, impact and limitations. Unreadable folders produce a visible
-  partial result; no cleanup or deletion exists.
+  allocated size separately. Phase 2B streams a full-scale walk with bounded
+  top-N retention and explicit termination reasons; the previous per-directory
+  cap is gone and an 8 M-entry global cap plus a 15-minute guard bound the work.
+  The dashboard browses the largest folders and files, file-type categories, and
+  development-artifact candidates with confidence, impact and limitations. It can
+  filter, select and exclude candidates, revalidate them, and export a versioned
+  review plan to a local JSON file. The plan is validated and never treated as
+  authorization; no Delete, Execute, Clean Now or automatic cleanup exists.
 - **Critical notifications:** Rust-enforced critical/high-confidence/evidence
   gate, 30-minute per-rule cooldown, five-per-hour global limit, active-finding
   dedupe, local snooze, and a bounded "Why wasn't I notified?" decision log.
@@ -170,16 +174,19 @@ scripts/                  build, inspection and measurement tooling
 | Explicit Quit | 533 ms, exit 0 | — |
 | Binary | 4.73 MiB, frontend 79 kB gzipped | — |
 
-On-demand storage scan (release build, 2026-10-29): `C:\Windows` took **27.16 s**
-for **220,731 files / 203,366 folders**, deduplicated 64,263 hard links, and
-reported 51 unreadable folders as partial. It used **97.9 % of one core / 8.16 %
-of the 12-thread machine** while scanning, with **276.8 MB tree-private p95** and
-the dashboard open; CPU returned to 0.46 % after completion and 1.91 % after a
-3 s cancel. A closed-dashboard control remained at 0.387 % / 11.33 MB private
-p95 with zero WebView2 processes. These are scan-time costs, not idle budgets. A
-whole-`C:\` attempt reached the 4 M-entry cap after 466.6 s and 87% of reported
-used space, so it is shown as partial; a complete volume-scale inventory remains
-future work.
+On-demand storage scan (Phase 2B release build, 2026-10-30): `C:\Windows` took
+**24.5–25.7 s warm** and **55.7 s cold** for **220,733 files / 203,367 folders**,
+deduplicated 64,263 hard links, and reported 51 unreadable folders as partial;
+the cold app run used **57.5 % of one core**, **258 MB tree-private p95 / 305 MB
+max**, with status probes at 113–129 ms. A warm whole-`C:\` app run traversed
+**2,664,079 files / 1,479,494 folders** in **398.4 s** (the cold example took
+613.9 s) and **368.3 / 370.1 GiB**, hitting no entry, link or duration cap; it is
+still labelled partial because 590 protected folders were unreadable (88.3 % of
+reported used space, not a coverage percentage). The repository scan was
+359–433 ms for 35,289 files / 4,001 folders.
+These are scan-time costs, not idle budgets. The dashboard can select, exclude,
+revalidate and export a schema-v1 review plan locally; the export contains no
+execution instruction and there is no cleanup control.
 
 Background measured over 606.0 s on the final notification binary; foreground over
 six 121 s runs at a 1 s sample interval on an i5-10500H, Balanced power plan. All foreground

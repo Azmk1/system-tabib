@@ -197,8 +197,15 @@ Delivered:
   explicit partial-coverage reporting. Release scan of `C:\Windows`: 220,731
   files / 203,366 folders in 27.16 s, 51 unreadable folders marked partial. A
   whole-`C:\` attempt reached the 4 M-entry cap after 466.6 s and is explicitly
-  partial, so volume-scale completion is still open. No cleanup, deletion or
-  persistence exists.
+  partial. No cleanup, deletion or persistence exists.
+- ☑ **Storage scale and cleanup planning (Phase 2B, 2026-10-30):** streaming
+  scanner with lazy path materialisation, compact link-ID set, bounded top-N
+  heaps, no per-directory cap, 8 M entries / 15 min / 4 M link IDs, and explicit
+  termination; deterministic schema-v1 review plans with nested-candidate
+  deduplication, evidence, confidence, risk, reclaim ranges, exclusions and
+  bounded revalidation; local atomic export and untrusted-plan validation. The
+  dashboard has filters, selection, exclusions, revalidation and export, and no
+  execution control. See `PROGRESS.md` for the current before/after run.
 
 Scope (remaining):
 

@@ -11,6 +11,8 @@
  *   node scripts/spike-cdp.mjs --port 9223 --action quit
  */
 
+import fs from 'node:fs';
+
 const args = process.argv.slice(2);
 const arg = (name, fallback) => {
   const index = args.indexOf(name);
@@ -20,6 +22,8 @@ const arg = (name, fallback) => {
 const port = Number(arg('--port', '9223'));
 const action = arg('--action', 'status');
 const root = arg('--root', '');
+const count = Number(arg('--count', '3'));
+const planPath = arg('--plan', '');
 
 const STORAGE_SECTION = `document.querySelector('section[aria-label="Storage investigation"]')`;
 const STORAGE_OPEN = `(() => {
@@ -123,6 +127,67 @@ const EXPRESSIONS = {
     button.click();
     return 'cancelled';
   })()`,
+  storageSelect: `(async () => {
+    ${STORAGE_OPEN}
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const boxes = Array.from(panel.querySelectorAll('.storage__select')).slice(0, ${count});
+    for (const box of boxes) {
+      if (!box.disabled && !box.checked) box.click();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    return String(boxes.length);
+  })()`,
+  storageClear: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__button')).find((entry) =>
+      (entry.textContent ?? '').trim() === 'Clear selection',
+    );
+    if (!button) return 'missing';
+    button.click();
+    return 'cleared';
+  })()`,
+  storageRevalidate: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__button')).find((entry) =>
+      (entry.textContent ?? '').includes('Revalidate selected'),
+    );
+    if (!button) return 'missing';
+    if (button.disabled) return 'disabled';
+    button.click();
+    return 'clicked';
+  })()`,
+  storageExport: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__button')).find((entry) =>
+      (entry.textContent ?? '').trim() === 'Export plan',
+    );
+    if (!button) return 'missing';
+    if (button.disabled) return 'disabled';
+    button.click();
+    return 'clicked';
+  })()`,
+  storagePlan: `JSON.stringify((() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return { mounted: false };
+    const text = (selector) => (panel.querySelector(selector)?.innerText ?? '').replace(/\\s+/g, ' ').trim();
+    return {
+      mounted: true,
+      selected: text('.storage__plan .storage__count'),
+      totals: Array.from(panel.querySelectorAll('.storage__plan-totals .stat')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      warnings: Array.from(panel.querySelectorAll('.storage__plan > .storage__issues li')).map((entry) => (entry.innerText ?? '').trim()),
+      planRows: Array.from(panel.querySelectorAll('.storage__plan-list li')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      exportText: text('.storage__export'),
+      error: text('.notify__error'),
+      revalidating: Array.from(panel.querySelectorAll('.storage__button')).some((entry) => (entry.textContent ?? '').includes('Revalidating')),
+      exported: !!panel.querySelector('.storage__export code'),
+      validation: text('.storage__validation-result')
+    };
+  })())`,
   storageRaw: `window.__TAURI_INTERNALS__.invoke('storage_scan_status').then((state) => JSON.stringify(state))`,
   storageProgress: `JSON.stringify((() => {
     const panel = document.getElementById('storage-investigator');
@@ -153,6 +218,9 @@ const EXPRESSIONS = {
       folders: Array.from(panel.querySelectorAll('section[aria-label="Largest folders"] .storage__row')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
       files: Array.from(panel.querySelectorAll('section[aria-label="Largest files"] .storage__file')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
       candidates: Array.from(panel.querySelectorAll('.storage__candidate')).map((entry) => (entry.querySelector('summary')?.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      candidateCount: panel.querySelectorAll('.storage__candidate').length,
+      filters: Array.from(panel.querySelectorAll('.storage__filter')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      plan: text('.storage__plan'),
       footer: text('.storage__footer'),
       panelHeight: Math.round(panel.getBoundingClientRect().height)
     };
@@ -198,6 +266,14 @@ async function main() {
     socket.addEventListener('error', () => reject(new Error('websocket error')), { once: true });
   });
 
+  let expression = EXPRESSIONS[action];
+  if (action === 'validatePlanFile') {
+    if (!planPath) throw new Error('validatePlanFile requires --plan');
+    const json = fs.readFileSync(planPath, 'utf8');
+    expression = `window.__TAURI_INTERNALS__.invoke('validate_storage_plan', { json: ${JSON.stringify(json)} }).then((value) => JSON.stringify(value))`;
+  }
+  if (!expression) throw new Error(`unknown action: ${action}`);
+
   const reply = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('no reply from page')), 5000);
     socket.addEventListener('message', (event) => {
@@ -211,7 +287,7 @@ async function main() {
       JSON.stringify({
         id: 1,
         method: 'Runtime.evaluate',
-        params: { expression: EXPRESSIONS[action], returnByValue: true, awaitPromise: true },
+        params: { expression, returnByValue: true, awaitPromise: true },
       }),
     );
   });

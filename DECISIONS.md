@@ -1025,3 +1025,71 @@ schedule; any cleanup action in this milestone.
 artifacts without claiming exact reclaimable space. Unelevated scans cannot see
 protected folders, and allocated size is not a sparse/compressed physical
 measurement; both are shown as limitations rather than guessed around.
+
+---
+
+## ADR-046 — Scale the existing handle walk; do not add MFT parsing or unbounded parallelism
+
+**Context.** The Phase 2A whole-volume `C:\` scan stopped at 4 M entries after
+466.6 s and used 317.3 MB private max. The per-directory 200,000-entry cap also
+turned ordinary large folders into partial results. The hot path called the wall
+clock and allocated a path string for every entry, and retained lists were
+re-sorted on insertion. MFT/USN enumeration could be faster, but it is not
+available unelevated on every volume, its record format is undocumented, and it
+would bypass the handle-based reparse/cloud protections that make the walk safe.
+
+**Decision.** Keep the same Win32 handle walk and make it scale:
+
+- Remove the per-directory entry cap; keep a global entry cap and a depth cap.
+- Raise the global cap to 8 M entries and link-ID tracking to 4 M, and keep the
+  15-minute duration guard checked during the walk.
+- Stop calling `SystemTime::now()` per entry and stop materialising a path until
+  an entry can enter a bounded list. Reuse 64 KiB enumeration buffers.
+- Use a compact open-addressed `IdSet` for file IDs and `BinaryHeap` top-N lists
+  so memory and insertion cost stay bounded.
+- Keep the result an in-memory point-in-time snapshot; report termination,
+  truncation, unreadable/vanished folders and link-limit state independently.
+
+**Measured.** The 2B release example scans the full `C:\` volume in the Phase 2B
+acceptance run recorded in `docs/PROGRESS.md`; the before/after figures are kept
+there rather than folded into one number. The 2A baseline remains 466.6 s and a
+4 M-entry cap.
+
+**Rejected:** MFT/USN as the primary path (elevation, undocumented format and
+lost reparse safety); a fixed worker pool walking directories in parallel
+(contention, nondeterministic aggregation and more peak memory for no proven
+benefit); silently raising caps to make a run look complete; keeping a complete
+filesystem inventory in SQLite.
+
+---
+
+## ADR-047 — Cleanup plans are a versioned, validated review document with no execution path
+
+**Context.** Phase 2B must let a user review and export candidates without
+implying that a candidate is safe to delete. A free-form export could be edited
+into a destructive instruction, a total could double-count nested candidates or
+hard links, and a stale plan could be mistaken for current evidence.
+
+**Decision.** Build the plan in `doctor-core` from the latest terminal scan.
+Only selected candidate paths are included; nested selections are counted once
+at the shallowest path; exclusions may not overlap selections. Each candidate
+carries the scanner's observed sizes, evidence, risk, confidence, impact,
+regeneration effort, limitations and a low/high reclaim range. `low` is zero
+when coverage, hard-link accounting or allocation is uncertain; there is no
+single "safe to delete" total. The schema is versioned, `deny_unknown_fields`,
+path-validated and size-bounded, and contains no executable instruction. Export
+writes a pretty JSON file under the app-local `plans/` directory through a
+same-directory temporary file, flush, `sync_all` and rename; it never uploads.
+Revalidation is bounded to 50 candidates / 45 s per request and re-observes
+metadata or a bounded subtree instead of trusting the prior size. The UI has no
+Delete, Execute, Clean Now or automatic-remediation control.
+
+**Rejected:** a CSV or shell script export (invites execution); storing the plan
+in the telemetry database (an inventory is not telemetry); trusting imported
+JSON; treating “likely regenerable” as authorization; persisting plans
+automatically; calculating one total as “safe to delete”.
+
+**Consequences.** A plan is reproducible from the same scan and request, can be
+validated without trusting its contents, and stays visibly uncertain where the
+filesystem is uncertain. It is still not a deletion contract: Phase 2C must
+revalidate identity, path and policy again before any future action.

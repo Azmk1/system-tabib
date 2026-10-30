@@ -86,17 +86,33 @@ core, 12.08 MB private p95, zero WebView2, 620 policy evaluations at 1 µs last 
 with silent audio; banner display is unconfirmed. The local suite is 110 tests
 and the canonical production build is clean. Evidence: `PROGRESS.md` §3.8.
 
-**Phase 2A Storage Investigator v1 (implemented, awaiting review):** on-demand,
-read-only folder/volume scan with handle-based traversal that never follows
-reparse points or hydrates cloud placeholders, hard-link deduplication,
-logical/allocated size split, bounded folder/file/candidate retention and
-evidence-based artifact labels. A release scan of `C:\Windows` examined 220,731
-files / 203,366 folders in 27.16 s, deduplicated 64,263 links and reported 51
-unreadable folders as partial; scan CPU was 97.9 % of one core and returned to
-0.46 % after completion. A whole-volume `C:\` attempt hit the 4 M-entry cap after
-466.6 s and 87 % of reported used space, so volume completion is still open.Idle background monitoring stayed at 0.387 % one core /
-11.33 MB private p95. The
-suite is now 148 tests. No cleanup or deletion exists.
+**Phase 2A Storage Investigator v1 (complete):** on-demand, read-only
+folder/volume scan with handle-based traversal that never follows reparse points
+or hydrates cloud placeholders, hard-link deduplication, logical/allocated size
+split, bounded folder/file/candidate retention and evidence-based artifact
+labels. A release scan of `C:\Windows` examined 220,731 files / 203,366 folders
+in 27.16 s, deduplicated 64,263 links and reported 51 unreadable folders as
+partial; scan CPU was 97.9 % of one core and returned to 0.46 % after
+completion. A whole-volume `C:\` attempt hit the 4 M-entry cap after 466.6 s and
+87 % of reported used space. Idle background monitoring stayed at 0.387 % one
+core / 11.33 MB private p95. At that review the suite was 148 tests. No cleanup
+or deletion exists.
+
+**Phase 2B storage scale and cleanup planning (implemented, awaiting review):**
+the scanner now streams a full-scale walk with no per-directory cap, lazy path
+materialisation, a compact link-ID set, bounded top-N heaps, an 8 M-entry global
+cap, a 15-minute guard and 4 M tracked link IDs. It reports the termination
+reason and never presents a partial scan as a full inventory. A deterministic
+schema-v1 cleanup plan includes selected candidates only, nested deduplication,
+evidence, confidence, risk, consequences, reclaim ranges, exclusions and
+bounded revalidation. Export is atomic and local; imported plans are validated
+with unknown fields rejected. The dashboard has filtering, selection,
+exclusions, revalidation and export, but no Delete, Execute, Clean Now or
+automatic remediation. A warm whole-volume app run completed the reachable
+traversal in 398.4 s (2.66 M files / 1.48 M folders), with no work cap and an
+explicitly partial 590 protected folders; the suite is 170 tests. Real-machine
+before/after evidence is in `PROGRESS.md`. The previously logged Phase 1
+acceptance gaps are unchanged.
 
 Remaining Phase 1 — hosted CI, the runtime network check and the unresolved
 foreground/collector outliers — is not authorised. D2/D5/D6 were approved after

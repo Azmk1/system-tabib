@@ -1,6 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
 
-import type { DashboardState, NotificationDashboard, StorageStatus } from './types';
+import type {
+  DashboardState,
+  ExportedPlan,
+  NotificationDashboard,
+  PlanValidation,
+  RevalidationRecord,
+  StoragePlan,
+  StoragePlanRequest,
+  StorageStatus,
+} from './types';
 
 /**
  * The dashboard talks to the Rust engine through a small set of typed commands.
@@ -84,4 +93,34 @@ export async function cancelStorageScan(): Promise<StorageStatus> {
     throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
   }
   return invoke<StorageStatus>('cancel_storage_scan');
+}
+
+export async function previewStoragePlan(request: StoragePlanRequest): Promise<StoragePlan> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<StoragePlan>('preview_storage_plan', { request });
+}
+
+export async function exportStoragePlan(request: StoragePlanRequest): Promise<ExportedPlan> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<ExportedPlan>('export_storage_plan', { request });
+}
+
+export async function validateStoragePlan(json: string): Promise<PlanValidation> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<PlanValidation>('validate_storage_plan', { json });
+}
+
+export async function revalidateStorageCandidates(
+  paths: string[],
+): Promise<RevalidationRecord[]> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<RevalidationRecord[]>('revalidate_storage_candidates', { paths });
 }

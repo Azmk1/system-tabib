@@ -159,12 +159,14 @@ try {
     $lastState = ''
     $lastCounts = ''
     $cancelAt = $CancelAfterSeconds
+    $cancelRequestedAt = $null
 
     while ($scanWatch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         $app.Refresh()
         if ($app.HasExited) { throw 'host exited during the scan' }
         if ($cancelAt -gt 0 -and $scanWatch.Elapsed.TotalSeconds -ge $cancelAt) {
             $cancelAt = 0
+            $cancelRequestedAt = $scanWatch.Elapsed.TotalSeconds
             $cancelResult = Invoke-Cdp -Action cancelStorage
             if ($cancelResult -ne 'cancelled') {
                 throw "cancel request was not accepted: $cancelResult"
@@ -191,6 +193,9 @@ try {
         Start-Sleep -Milliseconds $SampleMs
     }
     $scanSeconds = $scanWatch.Elapsed.TotalSeconds
+    $cancellationLatencyMs = if ($null -ne $cancelRequestedAt) {
+        [Math]::Round(($scanSeconds - $cancelRequestedAt) * 1000, 1)
+    } else { $null }
     $scanEndedAt = (Get-Date).ToString('o')
 
     $app.Refresh()
@@ -254,6 +259,11 @@ try {
         }
         scan = [ordered]@{
             state = $raw.progress.state
+            termination = if ($null -ne $result) { $result.termination } else { $null }
+            limits = if ($null -ne $result) { $result.limits } else { $null }
+            rootIdentity = if ($null -ne $result) { $result.rootIdentity } else { $null }
+            startedAtUnixMs = if ($null -ne $result) { $result.startedAtUnixMs } else { $null }
+            finishedAtUnixMs = if ($null -ne $result) { $result.finishedAtUnixMs } else { $null }
             durationMs = if ($null -ne $result) { $result.durationMs } else { [Math]::Round($scanSeconds * 1000) }
             observedSeconds = [Math]::Round($scanSeconds, 2)
             filesExamined = if ($null -ne $result) { $result.filesExamined } else { $null }
@@ -298,6 +308,7 @@ try {
             statusProbeMsMax = [Math]::Round(($probeMs | Measure-Object -Maximum).Maximum, 1)
             progressTrail = @($progressTrail)
             cancelAfterSeconds = $CancelAfterSeconds
+            cancellationLatencyMs = $cancellationLatencyMs
             idleAfterScanSeconds = [Math]::Round($idleSeconds, 2)
             idleAfterScanCpuOneCorePct = [Math]::Round($idleCpuOneCore, 2)
             idleAfterScanPrivateMbStart = [Math]::Round($idleMemoryStart, 2)
@@ -313,6 +324,9 @@ try {
             files = if ($null -ne $ui) { @($ui.files) } else { @() }
             candidates = if ($null -ne $ui) { @($ui.candidates) } else { @() }
             footer = if ($null -ne $ui) { $ui.footer } else { '' }
+            candidateCount = if ($null -ne $ui) { $ui.candidateCount } else { 0 }
+            filters = if ($null -ne $ui) { @($ui.filters) } else { @() }
+            plan = if ($null -ne $ui) { $ui.plan } else { '' }
             panelHeight = if ($null -ne $ui) { $ui.panelHeight } else { 0 }
         }
     }

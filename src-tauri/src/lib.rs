@@ -18,18 +18,24 @@ compile_error!(
     "release builds must enable `custom-protocol`; use `npm run build:release` or `cargo build --release --features custom-protocol`"
 );
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use doctor_core::storage::StorageStatus;
+use doctor_core::storage::{ScanResult, ScanState, StorageStatus};
+use doctor_core::storage_plan::{
+    PlanValidation, RevalidationRecord, StoragePlan, StoragePlanRequest, build_storage_plan,
+    validate_storage_plan_json,
+};
 #[cfg(debug_assertions)]
 use doctor_core::{Confidence, Evidence, Finding, Severity};
 use doctor_core::{
     DashboardState, DiagnosticReport, MonitorConfig, MonitorHandle, NotificationDashboard,
     ProcessDashboard, ProcessMonitorConfig, ProcessMonitorHandle, ReportObserver, SampleObserver,
 };
-use doctor_platform::{PlatformProcessCollector, StorageScanHandle, SysCollector};
+use doctor_platform::{
+    PlatformProcessCollector, StorageScanHandle, SysCollector, revalidate_candidate,
+};
 use doctor_store::{StoreConfig, StoreHandle, StoreState, StoreStatus, default_db_path, start};
 use notifications::{NotificationService, default_state_path};
 use serde::Serialize;
@@ -108,6 +114,14 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedPlan {
+    path: String,
+    bytes: usize,
+    generated_at_unix_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -264,6 +278,159 @@ fn cancel_storage_scan(state: State<'_, AppState>) -> StorageStatus {
         }
         None => StorageStatus::default(),
     }
+}
+
+fn latest_terminal_scan(state: &AppState) -> Result<(PathBuf, ScanResult), String> {
+    let slot = state.lock_storage();
+    let handle = slot
+        .as_ref()
+        .ok_or_else(|| "no storage scan has run yet".to_string())?;
+    let status = handle.status();
+    if status.progress.state == ScanState::Running {
+        return Err("wait for the storage scan to finish before using its result".into());
+    }
+    let result = status
+        .result
+        .ok_or_else(|| "the storage scan has no result".to_string())?;
+    let root = PathBuf::from(&result.root);
+    Ok((root, result))
+}
+
+#[tauri::command]
+fn preview_storage_plan(
+    request: StoragePlanRequest,
+    state: State<'_, AppState>,
+) -> Result<StoragePlan, String> {
+    let (_, result) = latest_terminal_scan(state.inner())?;
+    build_storage_plan(&result, &request, now_ms(), env!("CARGO_PKG_VERSION"))
+}
+
+#[tauri::command]
+fn export_storage_plan(
+    request: StoragePlanRequest,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ExportedPlan, String> {
+    let (_, result) = latest_terminal_scan(state.inner())?;
+    let generated_at_unix_ms = now_ms();
+    let plan = build_storage_plan(
+        &result,
+        &request,
+        generated_at_unix_ms,
+        env!("CARGO_PKG_VERSION"),
+    )?;
+    let bytes = serde_json::to_vec_pretty(&plan)
+        .map_err(|error| format!("could not serialize the plan: {error}"))?;
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| format!("the plan directory is unavailable: {error}"))?;
+    let directory = base.join("plans");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+    let path = write_plan_file(&directory, generated_at_unix_ms, &bytes)?;
+    Ok(ExportedPlan {
+        path: path.display().to_string(),
+        bytes: bytes.len(),
+        generated_at_unix_ms,
+    })
+}
+
+#[tauri::command]
+fn validate_storage_plan(json: String) -> PlanValidation {
+    validate_storage_plan_json(&json, now_ms())
+}
+
+#[tauri::command]
+async fn revalidate_storage_candidates(
+    paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<RevalidationRecord>, String> {
+    const MAX_REVALIDATE: usize = 50;
+    if paths.len() > MAX_REVALIDATE {
+        return Err(format!(
+            "revalidate at most {MAX_REVALIDATE} candidates at a time"
+        ));
+    }
+    // Take an owned copy of the scan before leaving the caller's thread. The
+    // revalidation walk itself runs on Tauri's blocking pool so a slow
+    // directory cannot hold up the dashboard or the tray event loop.
+    let (root, result) = latest_terminal_scan(state.inner())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut seen = std::collections::HashSet::new();
+        let mut records = Vec::with_capacity(paths.len());
+        let deadline = Instant::now() + Duration::from_secs(45);
+        for path in paths {
+            if !seen.insert(path.clone()) {
+                return Err(format!("'{path}' was requested more than once"));
+            }
+            let candidate = result
+                .candidates
+                .iter()
+                .find(|candidate| candidate.path == path)
+                .ok_or_else(|| format!("'{path}' is not a candidate from this scan"))?;
+            if Instant::now() >= deadline {
+                records.push(RevalidationRecord {
+                    path: candidate.path.clone(),
+                    checked_at_unix_ms: now_ms(),
+                    status: doctor_core::storage_plan::RevalidationStatus::NotChecked,
+                    identity_matched: false,
+                    observed_logical_bytes: 0,
+                    observed_allocated_bytes: None,
+                    note:
+                        "The revalidation time budget was exhausted; this candidate was not checked."
+                            .into(),
+                });
+                continue;
+            }
+            records.push(revalidate_candidate(&root, candidate, now_ms()));
+        }
+        Ok(records)
+    })
+    .await
+    .map_err(|error| format!("the revalidation worker failed: {error}"))?
+}
+
+fn write_plan_file(
+    directory: &Path,
+    generated_at_unix_ms: u64,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    for attempt in 0..100u32 {
+        let name = if attempt == 0 {
+            format!("storage-plan-{generated_at_unix_ms}.json")
+        } else {
+            format!("storage-plan-{generated_at_unix_ms}-{attempt}.json")
+        };
+        let destination = directory.join(&name);
+        if destination.exists() {
+            continue;
+        }
+        let temp = directory.join(format!("{name}.tmp"));
+        let write = (|| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temp)?;
+            file.write_all(bytes)?;
+            file.flush()?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temp, &destination)?;
+            Ok(())
+        })();
+        if let Err(error) = write {
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!(
+                "could not write the plan to {}: {error}",
+                destination.display()
+            ));
+        }
+        return Ok(destination);
+    }
+    Err("could not choose a unique plan filename".into())
 }
 
 #[tauri::command]
@@ -519,6 +686,10 @@ pub fn run() {
             start_storage_scan,
             storage_scan_status,
             cancel_storage_scan,
+            preview_storage_plan,
+            export_storage_plan,
+            validate_storage_plan,
+            revalidate_storage_candidates,
             quit_app
         ])
         .setup(move |app| {

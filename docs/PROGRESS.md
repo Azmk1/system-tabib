@@ -1,6 +1,138 @@
 # Progress
 
-## Phase 2A — Storage Investigator v1 (implemented 2026-10-29; awaiting review)
+## Phase 2B — Scalable storage scan and cleanup planning (implemented 2026-10-30; awaiting review)
+
+Phase 2B keeps the Phase 2A safety contract and adds scale plus a reviewable
+cleanup plan. Scanning is still user-initiated, read-only, unelevated and
+in-memory only. The scanner no longer materialises a path or reads the wall
+clock for every entry, keeps retained lists as bounded top-N heaps, uses a
+compact open-addressed 64-bit file-ID set, recycles 64 KiB directory buffers,
+and no longer stops at an arbitrary per-directory entry count. Work is bounded
+by **8,000,000 entries**, **15 minutes** (checked during the walk), **depth 256**
+and **4,000,000 tracked link IDs**. The result reports termination, truncation,
+unreadable/vanished folders and link-limit state separately; `complete` is true
+only when all of those are clean. A full inventory is still never claimed for an
+incomplete walk.
+
+### Scanner measurements
+
+Scanner measurements used the 18:05 release build (5,228,032 B, SHA-256
+`720647426d115fe6e493800162e8c61c203e3c43c3ca19989c72f452f475a772`). The final
+canonical build is the same size with SHA-256
+`a9a9090263c1f7b5e85686ea0c66981ad2363188c515b580112a98c100093357`; the only
+subsequent source change was the dashboard's revalidation filter, not scanner
+code. Both measured 2026-10-30 on the same Windows 11 / i5-10500H machine as
+Phase 2A:
+
+| Scan | Files / folders | Duration | Logical / allocated | Links deduped | Coverage |
+|---|---:|---:|---:|---:|---|
+| Repository (2A baseline) | 29,292 / 3,696 | 471 ms | 17.46 / 17.49 GiB | 4,001 | complete |
+| Repository (2B, warm example) | 35,289 / 4,001 | 359–433 ms | 19.31 / 19.35 GiB | 6,438 | complete |
+| `C:\Windows` (2A baseline) | 220,731 / 203,366 | 27.16 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable |
+| `C:\Windows` (2B, warm example) | 220,733 / 203,367 | 24.48–25.66 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable |
+| `C:\Windows` (2B app, cold) | 220,733 / 203,367 | 55.66 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable |
+| `C:\` (2A baseline) | 2,651,125 / 1,188,857 | 466.6 s | 366.7 / 368.5 GiB | 624,820 | partial: 4 M entry/directory caps, 590 unreadable |
+| `C:\` (2B example, cold) | 2,662,572 / 1,479,358 | 613.9 s | 367.8 / 369.6 GiB | 625,266 | partial: 590 unreadable; no work cap reached |
+| `C:\` (2B app, warm) | 2,664,079 / 1,479,494 | 398.4 s | 368.3 / 370.1 GiB | 626,749 | partial: 590 unreadable; no work cap reached |
+
+The repository and `C:\Windows` warm runs are slightly faster than 2A for
+slightly more files. The whole-volume comparison is cache-sensitive: the cold
+example took 613.9 s, while the warm app run took **398.4 s** versus Phase 2A's
+466.6 s. That app-to-app run is **14.6% faster while traversing 4.14 M entries
+instead of 3.84 M**, and it reached no entry, link or duration cap; the cold
+example is recorded rather than discarded. The 2A whole-volume result was 87.3%
+/ 87.7% of Windows-reported used space; 2B observed 88.3% / 88.7% of 447.92 GB
+used and still leaves 590 protected folders out. Neither figure is a
+filesystem-coverage percentage.
+
+The `C:\Windows` app run (dashboard open) sampled 185 points at 250 ms: **57.5%
+of one core / 4.79% of the 12-thread machine**, 32.75 CPU-seconds, **257.98 MB
+tree-private p95 / 305.05 MB max**, **479.93 MB working-set p95 / 542.89 MB
+max**, and six WebView2 processes. DevTools status probes were **113.4 ms p50 /
+123.4 ms p95 / 129 ms max**, so the UI remained responsive while counts advanced.
+After the terminal state the tree returned to **0.98% of one core** and private
+memory fell from 304.66 MB to 288.18 MB. This is an on-demand scan cost, not an
+idle budget.
+
+The whole-volume app run sampled **1,271 points** at 250 ms: **54.29% of one
+core / 4.52% of the 12-thread machine**, **216.64 CPU-seconds**, **262.29 MB
+tree-private p95 / 283.34 MB max**, **499.82 MB working-set p95 / 517.52 MB
+max**, and six WebView2 processes. Status probes were **114.7 ms p50 / 207.8 ms
+p95 / 569.9 ms max**; the p95 and max are retained as a UI-responsiveness
+outlier rather than rounded away. After the terminal state the
+tree returned to **0.99% of one core** and private memory fell from 220.63 MB to
+210.13 MB. The Phase 2A scan-time p95 was 276.8 MB private / 97.9% one core over
+28.55 s; 2B's `C:\Windows` cold run took about twice as long at roughly the same
+total CPU, which is recorded as cache/load variance rather than tuned away.
+
+Cancelling a `C:\Windows` scan at 3 s reached the terminal state after
+**526.5 ms** (measured through the 250 ms status poll; the worker itself sets the
+atomic flag per entry). It reported 19,813 files / 4,528 folders / 11.2 GiB as a
+cancelled partial result, used 96% of one core during the 3 s, peaked at 246.08
+MB tree-private memory, and returned to 2.99% one core after 3.15 s with private
+memory falling from 310.61 MB to 298.70 MB. The final binary was also measured
+closed after a completed repository scan: the dashboard closed, WebView2 reached
+**zero**, and 60.7 s of host-only sampling measured **0.309% of one core** and
+**11.72 MB private p95** (max 11.72 MB). That is the idle-budget check, distinct
+from the on-demand scan cost.
+
+The final 20-cycle lifecycle run passed with zero failures: close median 394 ms
+/ p95 843 ms / max 843 ms, reopen median 620 ms / p95 652 ms, Quit 540 ms with
+exit 0 and zero WebView2 survivors. An earlier 20-cycle run on the same scanner
+build recorded two teardown outliers (2,123 and 2,167 ms at cycles 15–16); that
+outlier is retained, not claimed fixed. Native tray Open/Quit passed on the final
+build: Open 229 ms, Quit 238 ms, exit 0, zero WebView2 survivors.
+
+### Cleanup plan and revalidation
+
+`doctor-core` now owns `storage_plan.rs`: a deterministic schema-v1 document with
+selected candidates only, nested selections counted once at the shallowest path,
+exclusions that may not overlap selections, evidence, confidence, risk, impact,
+regeneration effort, limitations, a low/high reclaim range and bounded
+revalidation records. `low` is zero whenever coverage, hard-link accounting or
+allocation is uncertain; there is no single safe-to-delete total. The JSON uses
+`deny_unknown_fields`, a 2 MiB input cap, path/duplicate/nesting validation and a
+seven-day staleness warning. It contains no command or executable instruction.
+The Tauri shell writes it only under the app-local `plans/` directory with a
+same-directory temporary file, flush, `sync_all` and rename; nothing is uploaded.
+Revalidation is bounded to 50 candidates and 45 s per request; a file uses an
+identity/attribute check, a directory uses a 500,000-entry / 5 s bounded walk,
+and the command runs on Tauri's blocking pool rather than the UI thread.
+
+The final repository acceptance selected three candidates; nested deduplication
+produced two plan entries and one warning. The exported plan was **5,092 B**,
+SHA-256 `e0a70d16a786c5a18309769b3f11171375beb1f405e69c7764cf6c245d9c1fbd`,
+with `target` at **0 B – 19.2 GiB** (hard links/uncertainty keep the floor at
+zero) and `node_modules` at **94 MiB – 94 MiB**. The plan total was **94 MiB
+confirmed / 19.3 GiB upper**, and the exported document passed the untrusted
+parser as schema 1 with 2 candidates and `readOnly: true`. The scan itself was
+complete, so no partial-scan reclaim warning was attached. Revalidation marked
+both entries `CURRENT` after the bounded walk. The dashboard rendered the plan,
+selection count, warnings, limitations and local export line; no delete or
+execution control exists.
+
+### Tests
+
+The workspace has **170 passing Rust tests** (22 more than Phase 2A), including
+11 deterministic plan tests (nested deduplication, hard links, incomplete and
+partial scans, exclusions, round-trip validation, malformed/unknown fields,
+future timestamps), 18 Windows filesystem fixtures, cancellation, duration and
+entry limits, bounded retention, a million-ID compact-set test, and the existing
+store/notification/platform suites. Frontend typecheck and production build
+pass; fmt and clippy `-D warnings` pass. The canonical production build passed
+with the custom-protocol feature.
+
+Limitations retained: the unelevated whole-volume scan is partial because 590
+protected folders cannot be opened; hard-link tracking was not limited at 4 M
+IDs; allocated size is directory-entry allocation, not a sparse/compressed
+physical measurement; a pathological single directory is bounded by the global
+entry/depth/time guards rather than a per-directory cap; the app can still show
+cache-dependent scan duration variance; revalidation is bounded and is not a
+fresh full inventory; the dashboard's file-picker validation path was exercised
+through the exported document and the Rust validator, not by a manual file
+dialog; and no cleanup, deletion, quarantine or execution path exists.
+
+## Phase 2A — Storage Investigator v1 (complete 2026-10-29)
 
 On-demand, read-only storage inspection is implemented across the established
 layers: `doctor-core` owns the contracts and deterministic artifact
@@ -63,13 +195,13 @@ Implementation commits: **`21519bc`** (scanner, UI, tests, evidence) and
 binary: **5,050,880 B**, SHA-256
 `1e05a1601feb1ca89543f7e2f6ffd7613737b1a3b653e259529c6ab68c3a4eda`.
 
-Tests: **148** Rust tests pass (including 13 Windows filesystem fixtures with a
+Tests at the Phase 2A review: **148** Rust tests pass (including 13 Windows filesystem fixtures with a
 real junction, hard links, cancellation, entry limits, duration limits and
 retention caps), plus fmt, clippy `-D warnings`, typecheck, frontend build and the
 canonical production build. Twenty lifecycle cycles passed with zero failures, continued system and
 process sampling, and zero WebView2 survivors after Quit.
 
-Limitations: unelevated scans cannot enter protected folders; allocated size is
+Phase 2A limitations (retained as history): unelevated scans cannot enter protected folders; allocated size is
 the directory entry's allocation, not a sparse/compressed physical measurement;
 hard-link tracking is capped at two million file IDs and reports when the cap is
 reached; a whole-volume scan can still hit the four-million-entry or
@@ -80,7 +212,7 @@ are relative to the root and bounded (512 folders, 200 files, 100 candidates,
 scan. No cleanup, deletion, quarantine, Docker pruning or privileged scan exists.
 
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 2A **Storage Investigator v1, awaiting review**.
+**Current milestone:** Phase 2B **scalable scan and cleanup planning, awaiting review**.
 Phase 1 formal closure remains open; its recorded partial and manual checks
 (toast visibility, hosted CI, physical sleep/resume, logoff and performance
 outliers) are unchanged. The tray-resident lifecycle, typed SQLite 24 h history,
@@ -106,7 +238,7 @@ Investigator collapsed and **252.6–260.9 MB** when opened on demand. Six-launc
 startup is **415–506 ms** to window and **1.53–1.77 s** to first data; the 998 ms
 endurance first launch is retained as an outlier. Native tray Open/Quit passed
 (58 ms / 650 ms, exit 0, zero survivors), and **110 local tests** plus typecheck,
-fmt, clippy and the canonical production build pass; the current tree has **148**
+fmt, clippy and the canonical production build pass; the current tree has **170**
 tests after the storage increment. The previous 742 B/row,
 62.8 ms and dev-server build results are preserved as history in §3.3, §3.5 and
 §3.6, not tuned away.

@@ -1,11 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import { cancelStorageScan, fetchStorageStatus, startStorageScan } from '../lib/api';
+import {
+  cancelStorageScan,
+  exportStoragePlan,
+  fetchStorageStatus,
+  previewStoragePlan,
+  revalidateStorageCandidates,
+  startStorageScan,
+  validateStoragePlan,
+} from '../lib/api';
 import { formatBytes, formatDuration } from '../lib/format';
 import type {
   CandidateRisk,
+  ExportedPlan,
   FolderSize,
+  PlanExclusion,
+  PlanValidation,
+  RevalidationRecord,
   ScanState,
+  ScanTermination,
+  StorageConfidence,
+  StoragePlan,
+  StoragePlanRequest,
   StorageScanResult,
   StorageStatus,
 } from '../lib/types';
@@ -36,6 +52,37 @@ const STATE_LABEL: Record<ScanState, string> = {
   complete: 'complete',
   cancelled: 'cancelled',
   failed: 'failed',
+};
+
+const TERMINATION_LABEL: Record<ScanTermination, string> = {
+  completed: 'completed',
+  cancelled: 'cancelled',
+  entry_limit: 'entry limit',
+  duration_limit: 'duration limit',
+  depth_limit: 'depth limit',
+  failed: 'failed',
+};
+
+const CONFIDENCE_LABEL: Record<StorageConfidence, string> = {
+  low: 'low confidence',
+  medium: 'medium confidence',
+  high: 'high confidence',
+};
+
+const EFFORT_LABEL: Record<string, string> = {
+  trivial: 'trivial',
+  moderate: 'moderate',
+  expensive: 'expensive',
+  unknown: 'unknown',
+};
+
+const REVALIDATION: Record<string, { label: string; tone: string }> = {
+  current: { label: 'current', tone: 'ok' },
+  changed: { label: 'changed', tone: 'warn' },
+  missing: { label: 'missing', tone: 'crit' },
+  inaccessible: { label: 'inaccessible', tone: 'crit' },
+  partial: { label: 'partial check', tone: 'warn' },
+  not_checked: { label: 'not checked', tone: 'muted' },
 };
 
 /**
@@ -219,6 +266,7 @@ function StoragePanel({ defaultRoot }: { defaultRoot: string }) {
 
       {result ? (
         <StorageResult
+          key={`${result.root}-${result.finishedAtUnixMs}-${result.durationMs}`}
           result={result}
           focus={focus}
           onFocus={setFocus}
@@ -240,9 +288,182 @@ function StorageResult({
   onFocus: (path: string) => void;
   onRescan: () => void;
 }) {
-  const used = result.volume ? Math.max(0, result.volume.totalBytes - result.volume.availableBytes) : 0;
+  const used = result.volume?.usedBytes ?? 0;
   const usedPct = result.volume && result.volume.totalBytes > 0 ? (used / result.volume.totalBytes) * 100 : 0;
   const totalLogical = result.categories.reduce((sum, entry) => sum + entry.logicalBytes, 0);
+
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [excluded, setExcluded] = useState<PlanExclusion[]>([]);
+  const [revalidations, setRevalidations] = useState<Record<string, RevalidationRecord>>({});
+  const [preview, setPreview] = useState<StoragePlan | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [revalidating, setRevalidating] = useState(false);
+  const [exported, setExported] = useState<ExportedPlan | null>(null);
+  const [validation, setValidation] = useState<PlanValidation | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [filters, setFilters] = useState({
+    kind: 'all',
+    risk: 'all' as CandidateRisk | 'all',
+    confidence: 'all' as StorageConfidence | 'all',
+    minMb: 0,
+  });
+
+  const selectedPaths = useMemo(() => [...selected].sort(), [selected]);
+  const revalidationList = useMemo(
+    () => Object.values(revalidations).sort((left, right) => left.path.localeCompare(right.path)),
+    [revalidations],
+  );
+  const request = useMemo<StoragePlanRequest>(
+    () => ({
+      selectedPaths,
+      excluded,
+      // Keep a record if the candidate is selected again, but never send a
+      // revalidation for a path that is no longer in the plan request.
+      revalidations: revalidationList.filter((record) => selected.has(record.path)),
+    }),
+    [selectedPaths, excluded, revalidationList, selected],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setPlanBusy(true);
+      previewStoragePlan(request)
+        .then((next) => {
+          if (cancelled) return;
+          setPreview(next);
+          setPlanError(null);
+        })
+        .catch((reason: unknown) => {
+          if (cancelled) return;
+          setPlanError(reason instanceof Error ? reason.message : String(reason));
+        })
+        .finally(() => {
+          if (!cancelled) setPlanBusy(false);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [request]);
+
+  const previewByPath = useMemo(
+    () => new Map((preview?.candidates ?? []).map((candidate) => [candidate.path, candidate])),
+    [preview],
+  );
+  const excludedPaths = useMemo(() => new Set(excluded.map((entry) => entry.path)), [excluded]);
+  const kinds = useMemo(
+    () => Array.from(new Set(result.candidates.map((candidate) => candidate.kind))).sort(),
+    [result.candidates],
+  );
+  const visible = useMemo(
+    () =>
+      result.candidates.filter((candidate) => {
+        if (filters.kind !== 'all' && candidate.kind !== filters.kind) return false;
+        if (filters.risk !== 'all' && candidate.classification.risk !== filters.risk) return false;
+        if (
+          filters.confidence !== 'all' &&
+          candidate.classification.confidence !== filters.confidence
+        ) {
+          return false;
+        }
+        return candidate.logicalBytes >= filters.minMb * 1024 * 1024;
+      }),
+    [result.candidates, filters],
+  );
+  const selectedHasParent = (path: string) =>
+    selectedPaths.some((candidate) => candidate !== path && isWithin(path, candidate));
+  const canExclude = (path: string) =>
+    !selectedPaths.some(
+      (candidate) => candidate === path || isWithin(path, candidate) || isWithin(candidate, path),
+    );
+
+  const toggleSelected = (path: string) => {
+    if (excludedPaths.has(path)) return;
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+    setExported(null);
+  };
+
+  const excludeCandidate = (path: string) => {
+    if (!canExclude(path)) {
+      setPlanError('Deselect this candidate and its selected parent before excluding it.');
+      return;
+    }
+    setSelected((current) => {
+      const next = new Set(current);
+      next.delete(path);
+      return next;
+    });
+    setExcluded((current) =>
+      current.some((entry) => entry.path === path)
+        ? current
+        : [...current, { path, reason: 'Excluded by user' }],
+    );
+    setRevalidations((current) => {
+      if (!(path in current)) return current;
+      const next = { ...current };
+      delete next[path];
+      return next;
+    });
+    setExported(null);
+  };
+
+  const restoreCandidate = (path: string) => {
+    setExcluded((current) => current.filter((entry) => entry.path !== path));
+    setExported(null);
+  };
+
+  const revalidate = async () => {
+    if (selectedPaths.length === 0) return;
+    setRevalidating(true);
+    setPlanError(null);
+    try {
+      const records = await revalidateStorageCandidates(selectedPaths);
+      setRevalidations((current) => {
+        const next = { ...current };
+        for (const record of records) next[record.path] = record;
+        return next;
+      });
+    } catch (reason) {
+      setPlanError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setRevalidating(false);
+    }
+  };
+
+  const exportPlan = async () => {
+    setPlanBusy(true);
+    setPlanError(null);
+    try {
+      setExported(await exportStoragePlan(request));
+    } catch (reason) {
+      setPlanError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const validatePlanFile = async (file: File | undefined) => {
+    if (!file) return;
+    setValidation(null);
+    setValidationError(null);
+    if (file.size > 2 * 1024 * 1024) {
+      setValidationError('The plan file is larger than the 2 MiB validation limit.');
+      return;
+    }
+    try {
+      setValidation(await validateStoragePlan(await file.text()));
+    } catch (reason) {
+      setValidationError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
 
   const children = useMemo(
     () =>
@@ -263,11 +484,15 @@ function StorageResult({
   return (
     <div className="storage">
       <div className={`storage__coverage${result.complete ? ' storage__coverage--ok' : ' storage__coverage--warn'}`}>
-        <strong>{result.complete ? 'Complete scan' : 'Partial scan — do not read this as a full drive total'}</strong>
+        <strong>
+          {result.complete
+            ? 'Complete scan'
+            : `Partial scan — ${TERMINATION_LABEL[result.termination]}; do not read this as a full drive total`}
+        </strong>
         <span>
           {result.filesExamined.toLocaleString()} files · {result.directoriesExamined.toLocaleString()} folders ·{' '}
           {formatDuration(result.durationMs)}
-          {result.truncated ? ' · limit reached' : ''}
+          {result.truncated ? ` · stopped at ${TERMINATION_LABEL[result.termination]}` : ''}
           {result.state === 'cancelled' ? ' · cancelled' : ''}
         </span>
         {result.issues.length > 0 ? (
@@ -277,6 +502,11 @@ function StorageResult({
             ))}
           </ul>
         ) : null}
+        <span className="storage__hint">
+          Limits: {result.limits.maxEntries.toLocaleString()} entries ·{' '}
+          {formatDuration(result.limits.maxDurationMs)} · depth {result.limits.maxDepth} · link tracking{' '}
+          {result.limits.maxLinkEntries.toLocaleString()}
+        </span>
       </div>
 
       {result.volume ? (
@@ -294,6 +524,11 @@ function StorageResult({
           >
             <span style={{ width: `${Math.min(100, usedPct)}%` }} />
           </div>
+          <p className="storage__hint">
+            Windows reports {formatBytes(used)} used. The observed total is not a coverage
+            percentage: protected folders, excluded links, cloud placeholders and filesystem
+            metadata are outside it.
+          </p>
         </div>
       ) : null}
 
@@ -400,49 +635,426 @@ function StorageResult({
       </div>
 
       <section className="storage__section" aria-label="Cleanup candidates">
-        <h3 className="storage__title">Candidates for investigation</h3>
+        <div className="storage__section-head">
+          <h3 className="storage__title">Development artifacts</h3>
+          <span className="storage__count">
+            {visible.length} of {result.candidates.length}
+          </span>
+        </div>
         <p className="storage__hint">
-          Metadata-based suggestions, not deletion advice. No total is shown because sizes can
-          overlap or be uncertain.
+          Metadata-based candidates, not deletion advice. A regenerable label is not a safety
+          claim; every candidate keeps its own confidence, consequences and limitations.
         </p>
         {result.candidates.length === 0 ? (
           <p className="storage__hint">No known development artifacts were identified.</p>
         ) : (
-          <ul className="storage__candidates">
-            {result.candidates.slice(0, 25).map((candidate) => {
-              const risk = RISK[candidate.classification.risk];
-              return (
-                <li key={candidate.path}>
-                  <details className="storage__candidate">
-                    <summary>
-                      <span className={`storage__risk storage__risk--${risk.tone}`}>{risk.label}</span>
-                      <span className="storage__candidate-name">{candidate.path}</span>
-                      <span className="storage__row-size">{formatBytes(candidate.logicalBytes)}</span>
-                    </summary>
-                    <div className="storage__candidate-body">
-                      <p>{candidate.classification.reason}.</p>
-                      <dl>
-                        <dt>Confidence</dt>
-                        <dd>{candidate.classification.confidence}</dd>
-                        <dt>If removed</dt>
-                        <dd>{candidate.classification.impact}</dd>
-                        <dt>Regeneration</dt>
-                        <dd>{candidate.classification.regeneration}</dd>
-                        <dt>Limits</dt>
-                        <dd>{candidate.classification.limitations}</dd>
-                      </dl>
-                    </div>
-                  </details>
-                </li>
-              );
-            })}
-          </ul>
+          <>
+            <div className="storage__filters" aria-label="Candidate filters">
+              <label className="storage__filter">
+                <span>Category</span>
+                <select
+                  value={filters.kind}
+                  onChange={(event) =>
+                    setFilters((current) => ({ ...current, kind: event.target.value }))
+                  }
+                >
+                  <option value="all">All categories</option>
+                  {kinds.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {kind.replaceAll('_', ' ')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="storage__filter">
+                <span>Risk</span>
+                <select
+                  value={filters.risk}
+                  onChange={(event) =>
+                    setFilters((current) => ({
+                      ...current,
+                      risk: event.target.value as CandidateRisk | 'all',
+                    }))
+                  }
+                >
+                  <option value="all">All risks</option>
+                  {Object.entries(RISK).map(([value, entry]) => (
+                    <option key={value} value={value}>
+                      {entry.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="storage__filter">
+                <span>Confidence</span>
+                <select
+                  value={filters.confidence}
+                  onChange={(event) =>
+                    setFilters((current) => ({
+                      ...current,
+                      confidence: event.target.value as StorageConfidence | 'all',
+                    }))
+                  }
+                >
+                  <option value="all">All confidence</option>
+                  <option value="high">high</option>
+                  <option value="medium">medium</option>
+                  <option value="low">low</option>
+                </select>
+              </label>
+              <label className="storage__filter search__field--small">
+                <span>Min size (MB)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={filters.minMb}
+                  onChange={(event) =>
+                    setFilters((current) => ({
+                      ...current,
+                      minMb: Math.max(0, Number(event.target.value) || 0),
+                    }))
+                  }
+                />
+              </label>
+              <div className="storage__filter-actions">
+                <button
+                  type="button"
+                  className="storage__button storage__button--ghost"
+                  onClick={() =>
+                    setFilters({ kind: 'all', risk: 'all', confidence: 'all', minMb: 0 })
+                  }
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  className="storage__button storage__button--ghost"
+                  onClick={() => {
+                    setSelected(
+                      new Set(
+                        visible
+                          .filter((candidate) => !excludedPaths.has(candidate.path))
+                          .map((candidate) => candidate.path),
+                      ),
+                    );
+                    setExported(null);
+                  }}
+                >
+                  Select visible
+                </button>
+                <button
+                  type="button"
+                  className="storage__button storage__button--ghost"
+                  onClick={() => {
+                    setSelected(new Set());
+                    setExported(null);
+                  }}
+                >
+                  Clear selection
+                </button>
+              </div>
+            </div>
+
+            {visible.length === 0 ? (
+              <p className="storage__hint">No candidates match these filters.</p>
+            ) : (
+              <ul className="storage__candidates">
+                {visible.map((candidate) => {
+                  const risk = RISK[candidate.classification.risk];
+                  const previewCandidate = previewByPath.get(candidate.path) ?? null;
+                  const record = previewCandidate?.revalidation ?? revalidations[candidate.path] ?? null;
+                  const excludedHere = excludedPaths.has(candidate.path);
+                  return (
+                    <li key={candidate.path}>
+                      <details className="storage__candidate">
+                        <summary>
+                          <input
+                            type="checkbox"
+                            className="storage__select"
+                            checked={selected.has(candidate.path)}
+                            disabled={excludedHere}
+                            aria-label={`Select ${candidate.path} for the review plan`}
+                            onClick={(event) => event.stopPropagation()}
+                            onChange={() => toggleSelected(candidate.path)}
+                          />
+                          <span className={`storage__risk storage__risk--${risk.tone}`}>
+                            {risk.label}
+                          </span>
+                          <span className="storage__candidate-name">{candidate.path}</span>
+                          {selectedHasParent(candidate.path) ? (
+                            <span className="storage__tag">covered by parent</span>
+                          ) : null}
+                          {candidate.classification.requiresManualReview ? (
+                            <span className="storage__tag storage__tag--warn">manual review</span>
+                          ) : null}
+                          {record ? (
+                            <span
+                              className={`storage__tag storage__tag--${REVALIDATION[record.status]?.tone ?? 'muted'}`}
+                            >
+                              {REVALIDATION[record.status]?.label ?? record.status}
+                            </span>
+                          ) : null}
+                          <span className="storage__row-size">
+                            {formatBytes(candidate.logicalBytes)}
+                          </span>
+                        </summary>
+                        <div className="storage__candidate-body">
+                          <p>{candidate.classification.reason}.</p>
+                          <dl>
+                            <dt>Confidence</dt>
+                            <dd>{CONFIDENCE_LABEL[candidate.classification.confidence]}</dd>
+                            <dt>If removed</dt>
+                            <dd>{candidate.classification.impact}</dd>
+                            <dt>Regeneration</dt>
+                            <dd>
+                              {candidate.classification.regeneration} ·{' '}
+                              {EFFORT_LABEL[candidate.classification.regenerationEffort] ??
+                                candidate.classification.regenerationEffort}{' '}
+                              effort
+                            </dd>
+                            <dt>Limits</dt>
+                            <dd>{candidate.classification.limitations}</dd>
+                            <dt>Observed</dt>
+                            <dd>
+                              {candidate.files.toLocaleString()} file(s) ·{' '}
+                              {formatBytes(candidate.allocatedBytes ?? candidate.logicalBytes)} on disk
+                              {candidate.incomplete ? ' · subtree incomplete' : ''}
+                              {candidate.linkedFiles > 0
+                                ? ` · ${candidate.linkedFiles.toLocaleString()} linked file(s)`
+                                : ''}
+                            </dd>
+                            {previewCandidate ? (
+                              <>
+                                <dt>Plan range</dt>
+                                <dd>
+                                  {formatBytes(previewCandidate.reclaim.lowBytes)} –{' '}
+                                  {formatBytes(previewCandidate.reclaim.highBytes)} ·{' '}
+                                  {previewCandidate.reclaim.basis}
+                                </dd>
+                              </>
+                            ) : null}
+                            {record ? (
+                              <>
+                                <dt>Revalidation</dt>
+                                <dd>
+                                  {REVALIDATION[record.status]?.label ?? record.status} · {record.note}
+                                </dd>
+                              </>
+                            ) : null}
+                          </dl>
+                          {previewCandidate && previewCandidate.reclaim.uncertainty.length > 0 ? (
+                            <ul className="storage__issues">
+                              {previewCandidate.reclaim.uncertainty.map((note) => (
+                                <li key={note}>{note}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          <div className="storage__candidate-actions">
+                            {excludedHere ? (
+                              <button
+                                type="button"
+                                className="storage__button storage__button--ghost"
+                                onClick={() => restoreCandidate(candidate.path)}
+                              >
+                                Restore
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="storage__button storage__button--ghost"
+                                disabled={!canExclude(candidate.path)}
+                                title={
+                                  canExclude(candidate.path)
+                                    ? 'Exclude this candidate from the plan'
+                                    : 'Deselect this candidate and its parent first'
+                                }
+                                onClick={() => excludeCandidate(candidate.path)}
+                              >
+                                Exclude from plan
+                              </button>
+                            )}
+                            <span className="storage__hint">
+                              {selected.has(candidate.path)
+                                ? 'Selected for review only; not authorized for deletion.'
+                                : 'Selection does not authorize deletion.'}
+                            </span>
+                          </div>
+                        </div>
+                      </details>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </>
         )}
-        {result.candidates.length > 25 ? (
-          <p className="storage__hint">
-            {result.candidates.length - 25} more candidates are retained but not shown.
+      </section>
+
+      <section className="storage__section storage__plan" aria-label="Cleanup plan review">
+        <div className="storage__section-head">
+          <h3 className="storage__title">Review plan</h3>
+          <span className="storage__count">{selectedPaths.length} selected</span>
+        </div>
+        <p className="storage__plan-caution">
+          Selection is a review action, not authorization to delete. This build has no Delete,
+          Execute, Clean Now or automatic-remediation control, and the exported plan contains no
+          executable instructions.
+        </p>
+        <div className="storage__plan-totals">
+          <Stat
+            label="At least"
+            value={formatBytes(preview?.reclaim.lowBytes ?? 0)}
+            hint="conservative floor; uncertain candidates add zero"
+          />
+          <Stat
+            label="Confirmed"
+            value={formatBytes(preview?.reclaim.confirmedBytes ?? 0)}
+            hint="fully evidenced candidates"
+          />
+          <Stat
+            label="Up to"
+            value={formatBytes(preview?.reclaim.upperBytes ?? 0)}
+            hint="observed allocated ceiling"
+          />
+        </div>
+        {planBusy ? <p className="storage__hint">Calculating plan…</p> : null}
+        {planError ? (
+          <p className="notify__error" role="status">
+            {planError}
           </p>
         ) : null}
+        {preview && preview.warnings.length > 0 ? (
+          <ul className="storage__issues">
+            {preview.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        ) : null}
+        {preview && preview.limitations.length > 0 ? (
+          <details className="storage__plan-limits">
+            <summary>Plan limitations</summary>
+            <ul className="storage__issues">
+              {preview.limitations.map((limitation) => (
+                <li key={limitation}>{limitation}</li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+        <div className="storage__plan-actions">
+          <button
+            type="button"
+            className="storage__button"
+            disabled={selectedPaths.length === 0 || planBusy || revalidating}
+            onClick={() => void revalidate()}
+          >
+            {revalidating ? 'Revalidating…' : 'Revalidate selected'}
+          </button>
+          <button
+            type="button"
+            className="storage__button"
+            disabled={selectedPaths.length === 0 || planBusy || revalidating}
+            onClick={() => void exportPlan()}
+          >
+            Export plan
+          </button>
+        </div>
+        {selectedPaths.length === 0 ? (
+          <p className="storage__hint">Select candidates above to build a review plan.</p>
+        ) : null}
+        {preview && preview.candidates.length > 0 ? (
+          <ul className="storage__plan-list">
+            {preview.candidates.map((candidate) => (
+              <li key={candidate.path}>
+                <span className="storage__candidate-name">{candidate.path}</span>
+                <span className="storage__row-size">
+                  {formatBytes(candidate.reclaim.lowBytes)} –{' '}
+                  {formatBytes(candidate.reclaim.highBytes)}
+                </span>
+                <span
+                  className={`storage__tag storage__tag--${REVALIDATION[candidate.revalidation?.status ?? 'not_checked']?.tone ?? 'muted'}`}
+                >
+                  {REVALIDATION[candidate.revalidation?.status ?? 'not_checked']?.label ??
+                    'not checked'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {exported ? (
+          <p className="storage__export">
+            Written locally: <code>{exported.path}</code> · {formatBytes(exported.bytes)} · no data
+            was uploaded.
+          </p>
+        ) : null}
+        {excluded.length > 0 ? (
+          <div className="storage__exclusions">
+            <h4 className="storage__title">Excluded</h4>
+            <ul className="storage__plan-list">
+              {excluded.map((entry) => (
+                <li key={entry.path}>
+                  <span className="storage__candidate-name">{entry.path}</span>
+                  <span className="storage__tag">{entry.reason}</span>
+                  <button
+                    type="button"
+                    className="storage__button storage__button--ghost"
+                    onClick={() => restoreCandidate(entry.path)}
+                  >
+                    Restore
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <details className="storage__validation">
+          <summary>Validate a plan file</summary>
+          <p className="storage__hint">
+            Parsing rejects unknown fields, unsafe paths, duplicate or nested candidates, malformed
+            totals and unsupported schema versions. Validation checks the document, not the current
+            filesystem state, and never authorizes deletion.
+          </p>
+          <input
+            type="file"
+            accept=".json,application/json"
+            aria-label="Choose a plan file to validate"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              void validatePlanFile(file);
+            }}
+          />
+          {validationError ? (
+            <p className="notify__error" role="status">
+              {validationError}
+            </p>
+          ) : null}
+          {validation ? (
+            <div className="storage__validation-result">
+              <strong className={validation.valid ? 'storage__valid' : 'storage__invalid'}>
+                {validation.valid ? 'Valid plan document' : 'Plan rejected'}
+              </strong>
+              <span>
+                schema {validation.schemaVersion} · {validation.candidateCount} candidate(s) ·{' '}
+                {validation.scanRoot || 'no scan root'}
+              </span>
+              {validation.errors.length > 0 ? (
+                <ul className="storage__issues">
+                  {validation.errors.map((error) => (
+                    <li key={error}>{error}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {validation.warnings.length > 0 ? (
+                <ul className="storage__issues">
+                  {validation.warnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </details>
       </section>
 
       <div className="storage__footer">
@@ -478,6 +1090,11 @@ function Breadcrumb({ focus, onFocus }: { focus: string; onFocus: (path: string)
       })}
     </nav>
   );
+}
+
+function isWithin(path: string, ancestor: string): boolean {
+  const prefix = `${ancestor}\\`.toLowerCase();
+  return path.length > ancestor.length && path.toLowerCase().startsWith(prefix);
 }
 
 function folderName(folder: FolderSize): string {

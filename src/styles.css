@@ -2324,9 +2324,240 @@ body {
   color: var(--muted);
 }
 
+.storage__section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.storage__count {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.storage__filters {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 8px;
+}
+
+.storage__filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.storage__filter select,
+.storage__filter input {
+  min-width: 120px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: #080e14;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.storage__filter select:focus-visible,
+.storage__filter input:focus-visible {
+  border-color: var(--cyan);
+  outline: none;
+}
+
+.storage__filter-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.storage__select {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.storage__tag {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.storage__tag--ok {
+  border-color: rgba(62, 240, 192, 0.4);
+  color: var(--ok);
+}
+
+.storage__tag--warn {
+  border-color: rgba(255, 176, 77, 0.4);
+  color: var(--warn);
+}
+
+.storage__tag--crit {
+  border-color: rgba(255, 79, 109, 0.5);
+  color: var(--crit);
+}
+
+.storage__tag--muted {
+  color: var(--muted);
+}
+
+.storage__candidate-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.storage__candidate-actions .storage__hint {
+  margin: 0;
+}
+
+.storage__plan-caution {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 176, 77, 0.28);
+  border-radius: 4px;
+  background: rgba(255, 176, 77, 0.05);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--warn);
+}
+
+.storage__plan-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.storage__plan-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+
+.storage__plan-list {
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.storage__plan-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: #04080c;
+  font-size: 10.5px;
+}
+
+.storage__export {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--ok);
+  background: rgba(62, 240, 192, 0.05);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.storage__export code {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--cyan-soft);
+}
+
+.storage__exclusions {
+  margin-top: 10px;
+}
+
+.storage__validation {
+  margin-top: 10px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px;
+}
+
+.storage__validation summary,
+.storage__plan-limits summary {
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.storage__validation input[type='file'] {
+  margin-top: 8px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.storage__validation-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.storage__valid {
+  color: var(--ok);
+}
+
+.storage__invalid {
+  color: var(--crit);
+}
+
+.storage__plan-limits {
+  margin: 6px 0;
+}
+
 @media (max-width: 900px) {
   .storage__stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .storage__plan-totals {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .storage__filter-actions {
+    margin-left: 0;
   }
 
   .storage__layout {

@@ -10,4 +10,4 @@ mod storage;
 
 pub use collector::{DISK_REFRESH_INTERVAL, SysCollector, now_ms};
 pub use processes::{PlatformProcessCollector, ProcessTimings};
-pub use storage::{ScanLimits, StorageScanHandle, scan_once};
+pub use storage::{ScanLimits, StorageScanHandle, revalidate_candidate, scan_once};

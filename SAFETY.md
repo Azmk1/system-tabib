@@ -156,7 +156,7 @@ Even though Phase 3 has no file deletion, the rules are fixed now:
 
 A path that fails any check is skipped and counted, never "best effort deleted".
 
-### 6.1 Read-only storage inspection (Phase 2A)
+### 6.1 Read-only storage inspection (Phase 2A/2B)
 
 Storage Investigator is discovery only. It has no delete, move, rename, prune,
 quarantine or uninstall path, and it never asks for elevation.
@@ -168,14 +168,28 @@ quarantine or uninstall path, and it never asks for elevation.
 3. File contents are never opened, read or hashed. Cloud placeholders are
    skipped by attribute and never hydrated.
 4. Hard links are counted once by file ID; logical and allocated sizes are kept
-   separate. Sparse/compressed physical use is not claimed.
+   separate. Sparse/compressed physical use is not claimed. Link tracking is
+   capped and reaching the cap marks the scan partial.
 5. Unreadable or vanished folders force a visible partial result; a partial scan
-   is never presented as a complete drive analysis.
+   is never presented as a complete drive analysis. The termination reason and
+   limits are reported with the result.
 6. Results stay in memory and never enter the telemetry database. Closing the
    dashboard cancels a running scan; Quit joins it.
 7. Classification is evidence-based and bounded: "likely regenerable",
    "potentially unnecessary", "needs review", "protected/sensitive" or
    "unknown". No total is labelled safe to delete, and age never proves disuse.
+8. A cleanup plan is a review document, not authorization. It contains selected
+   candidates only, carries evidence, confidence, consequences and uncertainty,
+   and has no command or executable instruction. Export is local-only, written
+   through a temporary file and atomic rename; nothing is uploaded.
+9. Revalidation re-reads metadata or a bounded subtree. It does not trust a
+   prior size and does not modify the candidate. Nested candidates are counted
+   once; revalidation never promotes an uncertain estimate to a certain one.
+10. The UI exposes selection, exclusion, filtering, preview, revalidation and
+    export, and deliberately has no Delete, Execute, Clean Now or automatic
+    remediation control. Phase 2B writes only the exported plan file under the
+    app's own local data directory; it makes no change to the scanned tree or
+    any user file.
 
 ---
 
