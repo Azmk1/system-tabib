@@ -7,7 +7,7 @@ No accounts. No cloud. No telemetry. No AI. No network code.
 
 ## Status
 
-**Phase 0 — approved with revisions. Phase 1 critical-notification increment — complete.**
+**Phase 0 — approved with revisions. Phase 1 — implemented with recorded acceptance gaps. Phase 2A Storage Investigator v1 — implemented, awaiting review.**
 The design covers the tray-resident monitor, 24-hour local history,
 evidence-based diagnosis, security posture, and a consent-gated remediation
 pipeline. See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SAFETY.md`](SAFETY.md),
@@ -15,7 +15,8 @@ pipeline. See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SAFETY.md`](SAFETY.md),
 
 A working **prototype** is in this repository: Tauri 2 shell, real CPU/memory/disk
 readings, a bounded SQLite 24-hour history, conservative gap-aware rules, a
-read-only process investigator, and a tray-resident lifecycle. Closing the
+read-only process investigator, an on-demand read-only storage investigator, and
+a tray-resident lifecycle. Closing the
 dashboard destroys its WebView2 processes and keeps sampling; Quit stops it and
 flushes the store. The typed schema keeps **86,400 raw 1 Hz samples in 19.22
 MiB/day**, inside the 25 MiB target. Process data is memory-only and does not
@@ -43,6 +44,14 @@ explicit policy and decision log. Security checks and remediation remain absent.
   system cache, kernel, commit, standby and compression limits are explained.
   Two bounded rules surface a process with sustained full-core CPU or growing
   private commit as a candidate for investigation, not a leak diagnosis.
+- **Storage Investigator (read-only):** on-demand scan of a local folder or
+  volume. A dedicated cancellable worker enumerates through Win32 directory
+  handles, skips junctions/reparse points and cloud placeholders without
+  hydrating them, deduplicates hard links by file ID, and reports logical versus
+  allocated size separately. The dashboard browses the largest folders and
+  files, file-type categories, and development-artifact candidates with
+  confidence, impact and limitations. Unreadable folders produce a visible
+  partial result; no cleanup or deletion exists.
 - **Critical notifications:** Rust-enforced critical/high-confidence/evidence
   gate, 30-minute per-rule cooldown, five-per-hour global limit, active-finding
   dedupe, local snooze, and a bounded "Why wasn't I notified?" decision log.
@@ -63,7 +72,8 @@ explicit policy and decision log. Security checks and remediation remain absent.
 
 Still missing: security checks and any remediation. Process investigation is
 read-only and notification delivery only submits local toasts; the app never
-terminates or limits a process.
+terminates or limits a process. Storage analysis is discovery only: it never
+deletes, moves, prunes or quarantines anything.
 
 ## What it will do
 
@@ -159,6 +169,14 @@ scripts/                  build, inspection and measurement tooling
 | Reopen | 615–654 ms (avg 634) | — |
 | Explicit Quit | 533 ms, exit 0 | — |
 | Binary | 4.73 MiB, frontend 79 kB gzipped | — |
+
+On-demand storage scan (release build, 2026-10-29): `C:\Windows` took **27.16 s**
+for **220,731 files / 203,366 folders**, deduplicated 64,263 hard links, and
+reported 51 unreadable folders as partial. It used **97.9 % of one core / 8.16 %
+of the 12-thread machine** while scanning, with **276.8 MB tree-private p95** and
+the dashboard open; CPU returned to 0.46 % after completion and 1.91 % after a
+3 s cancel. A closed-dashboard control remained at 0.49 % / 11.12 MB private p95
+with zero WebView2 processes. These are scan-time costs, not idle budgets.
 
 Background measured over 606.0 s on the final notification binary; foreground over
 six 121 s runs at a 1 s sample interval on an i5-10500H, Balanced power plan. All foreground

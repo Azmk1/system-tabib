@@ -974,3 +974,50 @@ submits through the PowerShell AppUserModelID, so Windows may attribute the toas
 to PowerShell until the app is installed; the acceptance harness records Action
 Center history as “submitted and retained”, not visual confirmation. Windows
 Focus Assist can suppress banners even when a toast is accepted and retained.
+
+---
+
+## ADR-045 — Storage inspection is a bounded, read-only, handle-based walk with no persistence
+
+**Context.** Phase 2A must explain years of accumulated disk use without deleting,
+moving or modifying personal files. Naive recursive traversal would follow
+junctions, double-count hard links, hydrate OneDrive placeholders, block the UI
+thread, or store a huge inventory in the 25 MiB telemetry database. A path-based
+`is_link` check followed by a separate open is also racy.
+
+**Decision.**
+
+- Keep scan contracts, category buckets and artifact classification in
+  `doctor-core`; keep every Win32 call in `doctor-platform`; the Tauri shell owns
+  one worker and bounded IPC, and React mounts the panel only on demand.
+- Open directories with `FILE_FLAG_OPEN_REPARSE_POINT |
+  FILE_FLAG_OPEN_NO_RECALL` and enumerate through the handle. Do not recurse into
+  any entry with a reparse attribute; separately reject repeated directory file
+  IDs. Skip recall/offline entries without reading file data.
+- Deduplicate hard links by file ID within the scan, accumulate logical length
+  and directory-entry allocation separately, and report duplicate-link counts.
+  Refuse network/UNC and reparse-point roots; run unelevated.
+- Bound work and output: 2 M entries, 15 min, depth 256, 200 k entries/dir, 1 M
+  link IDs; retain 512 folders, 200 files, 100 candidates, 20 issues; publish
+  progress at most every 250 ms and poll at 600 ms only while running.
+- Persist nothing. The result is an in-memory snapshot owned by one handle;
+  closing the dashboard cancels it and Quit joins it. No cleanup or deletion
+  action exists, and classification never produces a single "safe to delete"
+  total.
+
+**Measured.** On the release build, `C:\Windows` took 27.16 s for 220,731 files /
+203,366 folders, deduplicated 64,263 hard links, reported 51 unreadable folders
+as partial, and used 97.9% of one core with 276.8 MB tree-private p95 while the
+dashboard was open. Cancelling at 3 s left 1.91% one core; a closed-dashboard
+control was 0.49% / 11.12 MB. Volume total matched Windows exactly; the 21.7%
+gap against a PowerShell sum is the expected hard-link double count.
+
+**Rejected:** following links with a post-hoc cycle guard; reading contents to
+identify duplicates; treating modification age as proof of disuse; storing an
+inventory in SQLite; running scans on the sampler or UI thread; a background scan
+schedule; any cleanup action in this milestone.
+
+**Consequences.** The tool can explain large trees and likely regenerable
+artifacts without claiming exact reclaimable space. Unelevated scans cannot see
+protected folders, and allocated size is not a sparse/compressed physical
+measurement; both are shown as limitations rather than guessed around.

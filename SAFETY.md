@@ -156,6 +156,27 @@ Even though Phase 3 has no file deletion, the rules are fixed now:
 
 A path that fails any check is skipped and counted, never "best effort deleted".
 
+### 6.1 Read-only storage inspection (Phase 2A)
+
+Storage Investigator is discovery only. It has no delete, move, rename, prune,
+quarantine or uninstall path, and it never asks for elevation.
+
+1. A scan is user-started, runs on one cancellable worker, and is not scheduled.
+2. Directories are opened with `FILE_FLAG_OPEN_REPARSE_POINT`; reparse points are
+   counted and skipped, never traversed. Directory cycles are also rejected by
+   file ID.
+3. File contents are never opened, read or hashed. Cloud placeholders are
+   skipped by attribute and never hydrated.
+4. Hard links are counted once by file ID; logical and allocated sizes are kept
+   separate. Sparse/compressed physical use is not claimed.
+5. Unreadable or vanished folders force a visible partial result; a partial scan
+   is never presented as a complete drive analysis.
+6. Results stay in memory and never enter the telemetry database. Closing the
+   dashboard cancels a running scan; Quit joins it.
+7. Classification is evidence-based and bounded: "likely regenerable",
+   "potentially unnecessary", "needs review", "protected/sensitive" or
+   "unknown". No total is labelled safe to delete, and age never proves disuse.
+
 ---
 
 ## 7. First remediation (Phase 3): app-owned notification snooze

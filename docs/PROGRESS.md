@@ -1,8 +1,66 @@
 # Progress
 
+## Phase 2A — Storage Investigator v1 (implemented 2026-10-29; awaiting review)
+
+On-demand, read-only storage inspection is implemented across the established
+layers: `doctor-core` owns the contracts and deterministic artifact
+classification, `doctor-platform` owns the Windows walker, the Tauri shell owns
+one cancellable worker and bounded IPC, and React mounts the view only while it
+is open. The scan reads no file contents, writes nothing to the scanned tree,
+adds nothing to the telemetry database, and never runs on a schedule. Reparse
+points are opened with `FILE_FLAG_OPEN_REPARSE_POINT` and are not traversed;
+directory cycles are also rejected by file ID. Hard links are counted once by
+file ID, logical size is reported separately from allocated size, and cloud
+placeholders are skipped without recall.
+
+Measured on the canonical release build (`npm run build:release`) on 2026-10-29:
+
+| Scan | Files / folders | Duration | Logical / allocated | Links deduped | Coverage |
+|---|---:|---:|---:|---:|---|
+| Repository | 29,292 / 3,696 | 471 ms | 17.46 / 17.49 GiB | 4,001 | complete |
+| `C:\Windows` | 220,731 / 203,366 | 27.16 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable folders |
+
+The `C:\Windows` scan is deliberately a large non-private tree, not a full
+volume scan. Its logical total is 21.7% below PowerShell's 54.76 GB sum because
+PowerShell counts the 64,263 hard links again; the file count agrees exactly
+(220,731). Volume capacity matched `Win32_LogicalDisk` exactly at
+486,882,144,256 B; available space differed by 65,536 B between adjacent
+instants. The repository's 1.89 GiB gap is the same hard-link effect.
+
+While scanning with the dashboard open (87 samples at ~250 ms), process-tree
+private memory was **276.75 MB p95 / 276.82 MB max**, working set 497.21 MB max,
+and **97.9% of one core / 8.16% of the 12-thread machine** over 28.55 s. This is
+an on-demand scan cost, not an idle budget. CPU fell to 0.46% of one core after
+the terminal state. Cancelling at 3 s ended `cancelled` with 45,360 files and
+6,771 folders examined, 260.96 MB private p95, and 1.91% of one core after
+cancellation. A 60 s closed-dashboard control run measured **0.49% one core,
+11.12 MB private p95 and zero WebView2 processes**, so the idle budgets are
+unchanged. DevTools status probes took 125.8 ms p50 / 149.1 ms p95 / 170.4 ms
+max during the scan against a ~110–150 ms idle round trip; progress counts
+advanced throughout.
+
+Final release binary: **5,050,880 B**, SHA-256
+`bd93f707b255e1290d1aec3f6492cb907b91b4ec54e62ae2472b3b1e33e1594f`.
+
+Tests: **147** Rust tests pass (including 12 Windows filesystem fixtures with a
+real junction, hard links, cancellation, entry limits and retention caps), plus
+fmt, clippy `-D warnings`, typecheck, frontend build and the canonical production
+build. Twenty lifecycle cycles passed with zero failures, continued system and
+process sampling, and zero WebView2 survivors after Quit.
+
+Limitations: unelevated scans cannot enter protected folders; allocated size is
+the directory entry's allocation, not a sparse/compressed physical measurement;
+hard-link tracking is capped at one million file IDs and reports when the cap is
+reached; cloud detection depends on recall/offline attributes; retained paths
+are relative to the root and bounded (512 folders, 200 files, 100 candidates,
+20 issues); the dashboard is the only consumer, so closing it cancels a running
+scan. No cleanup, deletion, quarantine, Docker pruning or privileged scan exists.
+
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 1 **notification reliability and closure gate,
-awaiting review**. The tray-resident lifecycle, typed SQLite 24 h history,
+**Current milestone:** Phase 2A **Storage Investigator v1, awaiting review**.
+Phase 1 formal closure remains open; its recorded partial and manual checks
+(toast visibility, hosted CI, physical sleep/resume, logoff and performance
+outliers) are unchanged. The tray-resident lifecycle, typed SQLite 24 h history,
 restart recovery, retention, hard caps, gap-split diagnostic windows, per-finding
 limitations, Windows process collection, honest memory accounting, the Memory
 Investigator, on-demand mounting and critical-only notifications are implemented
@@ -25,7 +83,8 @@ Investigator collapsed and **252.6–260.9 MB** when opened on demand. Six-launc
 startup is **415–506 ms** to window and **1.53–1.77 s** to first data; the 998 ms
 endurance first launch is retained as an outlier. Native tray Open/Quit passed
 (58 ms / 650 ms, exit 0, zero survivors), and **110 local tests** plus typecheck,
-fmt, clippy and the canonical production build pass. The previous 742 B/row,
+fmt, clippy and the canonical production build pass; the current tree has **147**
+tests after the storage increment. The previous 742 B/row,
 62.8 ms and dev-server build results are preserved as history in §3.3, §3.5 and
 §3.6, not tuned away.
 
@@ -1430,6 +1489,8 @@ partial and manual checks; implementation alone is not evidence that they passed
 | CI criterion was open | Lean Windows workflow added; local equivalent clean, hosted run pending (§3.7) |
 | Process latency probe first churn run reached 322 ms p95 | Preserved, not averaged; two later 120-pass runs were 16.0/16.8 ms p95 and the product run peaked at 27.3 ms (§3.7) |
 | Notification state was described as resetting on restart | Monotonic runtime + persisted wall timestamps/active keys; restart, cooldown and rate tests (§3.8) |
+| Storage scan entry caps were incremented with the file counter | A separate per-directory entry counter drives the 2 M/200 k limits; fixture tests cover both |
+| The first storage resource run sampled once because cached NTFS enumeration finished in 471 ms | Repeated on `C:\Windows` (27.16 s) with the sampler in the loop: 87 samples; cancellation run: 15 samples |
 | Two same-rule objects in one report could both submit | Per-rule cooldown covers the whole batch; regression test (§3.8) |
 
 ---

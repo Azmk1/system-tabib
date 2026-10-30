@@ -197,6 +197,7 @@ crates/
 │   ├── metrics.rs            MetricSample, HistoryPoint
 │   ├── processes.rs          ProcessEntry/Collection, bounded process monitor
 │   ├── process_rules.rs      deterministic process investigation rules
+│   ├── storage.rs            storage scan contracts + artifact classification
 │   ├── diagnosis.rs          Finding, Evidence, Confidence, Report
 │   ├── rules.rs              window primitives + OS-wide rule family
 │   ├── policy.rs             risk classes, grants, consent decisions (pure)
@@ -205,6 +206,7 @@ crates/
 ├── doctor-platform/          inbound adapters: OS → typed snapshots
 │   ├── collector.rs          sysinfo system-metrics bridge
 │   ├── processes.rs          Win32 process table, CPU deltas, memory accounting
+│   ├── storage.rs            read-only Win32 storage walker and cancellation
 │   ├── macos/                (Phase 5)
 │   └── linux/                (Phase 5)
 ├── doctor-store/             outbound adapter: SQLite
@@ -666,6 +668,43 @@ the user asks, a **bounded investigation** runs:
 This is how "investigate problems" is delivered without turning the monitor into a
 profiler. ETW is a Phase 2 decision, gated on measured overhead.
 
+### 8.1 Storage Investigator (Phase 2A)
+
+Storage analysis is a separate, user-initiated job, not part of the 1 s sampler.
+The React panel is mounted only while opened. `start_storage_scan` validates an
+absolute local directory (network/UNC/reparse-point roots are refused), starts one
+named worker thread, and returns the initial status; later calls poll a bounded
+snapshot and can set the atomic cancel flag. Closing the dashboard cancels the
+scan; Quit joins it before the store closes. Results live in memory only and are
+discarded on restart; no filesystem inventory enters the telemetry database.
+
+The walker opens each directory with `FILE_FLAG_OPEN_REPARSE_POINT |
+FILE_FLAG_OPEN_NO_RECALL` and enumerates it through that handle, so junctions are
+read as links and never entered. Directory cycles are also rejected by file ID.
+Entries carrying reparse/recall/offline attributes are skipped and counted;
+cloud placeholders are never hydrated. File contents are never opened, so there
+is no hashing or content read. Hard links are deduplicated by file ID; logical
+length and directory-entry allocation are accumulated separately. Inaccessible
+and vanished directories set `complete = false` and produce an explicit partial
+result.
+
+Bounds: 2,000,000 entries, 15 minutes, depth 256, 200,000 entries per directory
+and 1,000,000 tracked link IDs. Retained output is capped at 512 folders, 200
+files, 100 candidates and 20 issues; progress is published at most every 250 ms.
+The UI polls every 600 ms only while a scan runs. Classification uses names plus
+project markers or environment files (for example `package.json`, `Cargo.toml`,
+`pyvenv.cfg`), never names alone; Docker data is labelled protected, and
+archives/installers are "needs review", never safe to delete. No deletion,
+move, prune or elevation path exists.
+
+Real-machine result: a 27.16 s `C:\Windows` scan examined 220,731 files and
+203,366 folders, deduplicated 64,263 hard links and reported 51 unreadable
+folders as partial. CPU was 97.9% of one core during the scan (an on-demand
+cost), tree private memory 276.8 MB p95 with the dashboard open, and 0.46% of one
+core after the terminal state; cancellation returned to 1.91%. A closed-dashboard
+control run stayed at 0.49% / 11.12 MB. Full evidence: `docs/PROGRESS.md` top
+section.
+
 ---
 
 ## 9. Security posture (Phase 3, read-only first)
@@ -823,6 +862,7 @@ equivalent** and **share of total system capacity**.
 | DB size | file + WAL | < 25 MB/day, cap 120 k rows | retention test + query |
 | Sampling overhead | tick p50/p95/p99, duty cycle, wakeups/min | p95 < 5 ms; duty < 1 % of one core | `SamplerStats` + bench |
 | Process pass | wall time of one 5 s Win32 enumeration + memory read | p95 < 50 ms; ≤ 1 % duty; no UI-thread work | `ProcessSamplerStats` + release probe |
+| Storage scan | on-demand, user-started, cancellable; idle cost must stay zero | report CPU/memory; never part of background budgets | `scripts/measure-storage.ps1` |
 | Startup to tray | process start → tray ready | < 1.5 s, 10× | timestamped log |
 | Quit | command → process exit | < 2 s | lifecycle test |
 | Render cost | incremental CPU with window open | < 3 % one core | foreground run |

@@ -5,6 +5,7 @@ import { EnginePanel, IntervalControl } from './components/Controls';
 import { FindingsPanel, StatusPanel } from './components/Diagnostics';
 import { NotificationPanel } from './components/Notifications';
 import { ProcessPanel } from './components/Processes';
+import { StorageSection } from './components/Storage';
 import { CpuPanel, DiskPanel, MemoryPanel } from './components/Telemetry';
 import { useMonitor } from './hooks/useMonitor';
 import type { DashboardState } from './lib/types';
@@ -96,6 +97,13 @@ function Dashboard({ state, error, pending, onChangeInterval, onRefresh }: Dashb
       </div>
 
       <ProcessSection processes={state.processes} />
+      <StorageSection
+        defaultRoot={
+          latest.disks.find((disk) => !disk.removable)?.mountPoint ??
+          latest.disks[0]?.mountPoint ??
+          'C:\\'
+        }
+      />
     </main>
   );
 }

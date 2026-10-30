@@ -22,13 +22,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use doctor_core::storage::StorageStatus;
 #[cfg(debug_assertions)]
 use doctor_core::{Confidence, Evidence, Finding, Severity};
 use doctor_core::{
     DashboardState, DiagnosticReport, MonitorConfig, MonitorHandle, NotificationDashboard,
     ProcessDashboard, ProcessMonitorConfig, ProcessMonitorHandle, ReportObserver, SampleObserver,
 };
-use doctor_platform::{PlatformProcessCollector, SysCollector};
+use doctor_platform::{PlatformProcessCollector, StorageScanHandle, SysCollector};
 use doctor_store::{StoreConfig, StoreHandle, StoreState, StoreStatus, default_db_path, start};
 use notifications::{NotificationService, default_state_path};
 use serde::Serialize;
@@ -74,6 +75,7 @@ struct AppState {
     processes: Mutex<ProcessSlot>,
     store: Mutex<Option<StoreHandle>>,
     notifications: Mutex<Option<Arc<NotificationService>>>,
+    storage: Mutex<Option<StorageScanHandle>>,
 }
 
 impl AppState {
@@ -97,6 +99,12 @@ impl AppState {
 
     fn lock_notifications(&self) -> std::sync::MutexGuard<'_, Option<Arc<NotificationService>>> {
         self.notifications
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_storage(&self) -> std::sync::MutexGuard<'_, Option<StorageScanHandle>> {
+        self.storage
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -224,6 +232,38 @@ fn resume_notifications(state: State<'_, AppState>) -> Result<NotificationDashbo
         .cloned()
         .ok_or_else(|| "the notification service is not running".to_string())?;
     service.resume()
+}
+
+#[tauri::command]
+fn start_storage_scan(root: String, state: State<'_, AppState>) -> Result<StorageStatus, String> {
+    let mut slot = state.lock_storage();
+    if slot.as_ref().is_some_and(StorageScanHandle::is_running) {
+        return Err("a storage scan is already running".into());
+    }
+    let handle = StorageScanHandle::start(PathBuf::from(root))?;
+    let status = handle.status();
+    *slot = Some(handle);
+    Ok(status)
+}
+
+#[tauri::command]
+fn storage_scan_status(state: State<'_, AppState>) -> StorageStatus {
+    state
+        .lock_storage()
+        .as_ref()
+        .map(StorageScanHandle::status)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn cancel_storage_scan(state: State<'_, AppState>) -> StorageStatus {
+    match state.lock_storage().as_ref() {
+        Some(handle) => {
+            handle.cancel();
+            handle.status()
+        }
+        None => StorageStatus::default(),
+    }
 }
 
 #[tauri::command]
@@ -468,6 +508,7 @@ pub fn run() {
             processes: Mutex::new(ProcessSlot::stopped()),
             store: Mutex::new(None),
             notifications: Mutex::new(None),
+            storage: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard_state,
@@ -475,6 +516,9 @@ pub fn run() {
             set_notifications_enabled,
             snooze_notifications,
             resume_notifications,
+            start_storage_scan,
+            storage_scan_status,
+            cancel_storage_scan,
             quit_app
         ])
         .setup(move |app| {
@@ -605,8 +649,14 @@ pub fn run() {
             {
                 // Close means "put the dashboard away", not "stop monitoring".
                 // Destroying (not hiding) lets WebView2's process group exit;
-                // the sampler is untouched.
+                // the sampler is untouched. An on-demand scan stops because its
+                // only consumer is about to disappear.
                 api.prevent_close();
+                if let Some(state) = window.try_state::<AppState>()
+                    && let Some(handle) = state.lock_storage().as_ref()
+                {
+                    handle.cancel();
+                }
                 if let Err(error) = window.destroy() {
                     eprintln!("system-doctor: could not destroy dashboard: {error}");
                 }
@@ -645,6 +695,9 @@ pub fn run() {
                 }
                 if let Some(service) = state.lock_notifications().take() {
                     service.shutdown();
+                }
+                if let Some(storage) = state.lock_storage().take() {
+                    storage.shutdown();
                 }
                 if let Some(mut store) = state.lock_store().take() {
                     store.shutdown();

@@ -19,6 +19,15 @@ const arg = (name, fallback) => {
 
 const port = Number(arg('--port', '9223'));
 const action = arg('--action', 'status');
+const root = arg('--root', '');
+
+const STORAGE_SECTION = `document.querySelector('section[aria-label="Storage investigation"]')`;
+const STORAGE_OPEN = `(() => {
+  const button = ${STORAGE_SECTION}?.querySelector('.process-gate__toggle');
+  if (!button) return 'missing';
+  if (button.getAttribute('aria-expanded') !== 'true') button.click();
+  return 'opened';
+})()`;
 
 const MEMORY_EXPRESSION = `JSON.stringify({
   url: location.href,
@@ -78,6 +87,76 @@ const EXPRESSIONS = {
     section.style.display = '';
     return 'shown';
   })()`,
+  openStorage: STORAGE_OPEN,
+  closeStorage: `(() => {
+    const button = ${STORAGE_SECTION}?.querySelector('.process-gate__toggle');
+    if (!button) return 'missing';
+    if (button.getAttribute('aria-expanded') === 'true') button.click();
+    return 'closed';
+  })()`,
+  startStorage: `(async () => {
+    ${STORAGE_OPEN}
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const input = panel.querySelector('input[aria-label="Folder or drive to scan"]');
+    if (!input) return 'missing-input';
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(input, ${JSON.stringify(root)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const button = Array.from(panel.querySelectorAll('.storage__button')).find((entry) =>
+      (entry.textContent ?? '').includes('Start scan'),
+    );
+    if (!button) return 'missing-button';
+    if (button.disabled) return 'disabled';
+    button.click();
+    return 'started';
+  })()`,
+  cancelStorage: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__button')).find((entry) =>
+      (entry.textContent ?? '').trim() === 'Cancel',
+    );
+    if (!button) return 'not-running';
+    button.click();
+    return 'cancelled';
+  })()`,
+  storageRaw: `window.__TAURI_INTERNALS__.invoke('storage_scan_status').then((state) => JSON.stringify(state))`,
+  storageProgress: `JSON.stringify((() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return { mounted: false };
+    const text = (selector) => (panel.querySelector(selector)?.textContent ?? '').replace(/\\s+/g, ' ').trim();
+    return {
+      mounted: true,
+      state: text('.panel__meta .chip'),
+      running: !!panel.querySelector('.storage__progress'),
+      counts: text('.storage__progress-counts'),
+      elapsed: text('.storage__progress-row span:last-child'),
+      error: text('.notify__error')
+    };
+  })())`,
+  storageStatus: `JSON.stringify((() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return { mounted: false };
+    const text = (selector) => (panel.querySelector(selector)?.innerText ?? '').replace(/\\s+/g, ' ').trim();
+    return {
+      mounted: true,
+      stateText: text('.panel__meta .chip'),
+      running: !!panel.querySelector('.storage__progress'),
+      error: text('.notify__error'),
+      coverage: text('.storage__coverage'),
+      capacity: text('.storage__capacity-head'),
+      stats: Array.from(panel.querySelectorAll('.storage__stats .stat')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      categories: Array.from(panel.querySelectorAll('.storage__cat-list li')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      folders: Array.from(panel.querySelectorAll('section[aria-label="Largest folders"] .storage__row')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      files: Array.from(panel.querySelectorAll('section[aria-label="Largest files"] .storage__file')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      candidates: Array.from(panel.querySelectorAll('.storage__candidate')).map((entry) => (entry.querySelector('summary')?.innerText ?? '').replace(/\\s+/g, ' ').trim()),
+      footer: text('.storage__footer'),
+      panelHeight: Math.round(panel.getBoundingClientRect().height)
+    };
+  })())`,
   status: `JSON.stringify({
     url: location.href,
     title: document.title,
@@ -132,7 +211,7 @@ async function main() {
       JSON.stringify({
         id: 1,
         method: 'Runtime.evaluate',
-        params: { expression: EXPRESSIONS[action], returnByValue: true },
+        params: { expression: EXPRESSIONS[action], returnByValue: true, awaitPromise: true },
       }),
     );
   });

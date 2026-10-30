@@ -274,3 +274,96 @@ export interface DashboardState {
   processes: ProcessDashboard;
   notifications: NotificationDashboard;
 }
+
+export type ScanState = 'idle' | 'running' | 'complete' | 'cancelled' | 'failed';
+
+export interface ScanProgress {
+  state: ScanState;
+  root: string;
+  filesExamined: number;
+  directoriesExamined: number;
+  logicalBytes: number;
+  elapsedMs: number;
+  message: string | null;
+}
+
+export type CandidateRisk =
+  | 'likely_regenerable'
+  | 'potentially_unnecessary'
+  | 'needs_review'
+  | 'protected_or_sensitive'
+  | 'unknown';
+
+export interface StorageClassification {
+  risk: CandidateRisk;
+  confidence: string;
+  reason: string;
+  limitations: string;
+  impact: string;
+  regeneration: string;
+}
+
+export interface StorageCandidate {
+  path: string;
+  kind: string;
+  logicalBytes: number;
+  allocatedBytes: number | null;
+  classification: StorageClassification;
+}
+
+export interface FolderSize {
+  path: string;
+  parent: string | null;
+  logicalBytes: number;
+  allocatedBytes: number;
+  incomplete: boolean;
+}
+
+export interface FileSize {
+  path: string;
+  logicalBytes: number;
+  allocatedBytes: number | null;
+}
+
+export interface CategorySize {
+  category: string;
+  logicalBytes: number;
+  allocatedBytes: number;
+  files: number;
+}
+
+export interface VolumeCapacity {
+  totalBytes: number;
+  availableBytes: number;
+  totalFreeBytes: number;
+}
+
+export interface StorageScanResult {
+  root: string;
+  state: ScanState;
+  complete: boolean;
+  durationMs: number;
+  volume: VolumeCapacity | null;
+  filesExamined: number;
+  directoriesExamined: number;
+  logicalBytes: number;
+  allocatedBytes: number;
+  unknownAllocationFiles: number;
+  duplicateLinks: number;
+  skippedReparse: number;
+  skippedCloud: number;
+  inaccessible: number;
+  disappeared: number;
+  truncated: boolean;
+  linkTrackingLimited: boolean;
+  issues: string[];
+  folders: FolderSize[];
+  files: FileSize[];
+  categories: CategorySize[];
+  candidates: StorageCandidate[];
+}
+
+export interface StorageStatus {
+  progress: ScanProgress;
+  result: StorageScanResult | null;
+}

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-import type { DashboardState, NotificationDashboard } from './types';
+import type { DashboardState, NotificationDashboard, StorageStatus } from './types';
 
 /**
  * The dashboard talks to the Rust engine through a small set of typed commands.
@@ -63,4 +63,25 @@ export async function resumeNotifications(): Promise<NotificationDashboard> {
     throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
   }
   return invoke<NotificationDashboard>('resume_notifications');
+}
+
+export async function startStorageScan(root: string): Promise<StorageStatus> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<StorageStatus>('start_storage_scan', { root });
+}
+
+export async function fetchStorageStatus(): Promise<StorageStatus> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<StorageStatus>('storage_scan_status');
+}
+
+export async function cancelStorageScan(): Promise<StorageStatus> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<StorageStatus>('cancel_storage_scan');
 }

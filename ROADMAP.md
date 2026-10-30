@@ -188,7 +188,17 @@ or thermal sensors, macOS/Linux.
 **Goal:** move from "something is wrong" to "this is the most likely explanation,
 and here is what it is not".
 
-Scope:
+Delivered:
+
+- ☑ **Storage Investigator v1 (2026-10-29):** read-only, on-demand scan of a local
+  folder or volume; handle-based traversal that never follows reparse points or
+  hydrates cloud placeholders; hard-link deduplication; logical/allocated size;
+  bounded folder/file/candidate retention; evidence-based artifact risk labels;
+  explicit partial-coverage reporting. Release scan of `C:\Windows`: 220,731
+  files / 203,366 folders in 27.16 s, 51 unreadable folders marked partial. No
+  cleanup, deletion or persistence exists.
+
+Scope (remaining):
 
 - Process attribution attached to findings at finding time, with explicit
   correlation caveats and a "what this does not prove" line.
