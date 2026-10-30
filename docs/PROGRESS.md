@@ -58,8 +58,9 @@ preceding build), so the idle budgets are unchanged. DevTools status probes took
 max during the scan against a ~110–150 ms idle round trip; progress counts
 advanced throughout.
 
-First implementation commit: **`21519bc`**; the bounded volume-limit follow-up
-is recorded below. Final release binary: **5,050,880 B**, SHA-256
+Implementation commits: **`21519bc`** (scanner, UI, tests, evidence) and
+**`9eca275`** (duration guard, volume limits, partial chip). Final release
+binary: **5,050,880 B**, SHA-256
 `1e05a1601feb1ca89543f7e2f6ffd7613737b1a3b653e259529c6ab68c3a4eda`.
 
 Tests: **148** Rust tests pass (including 13 Windows filesystem fixtures with a
