@@ -65,9 +65,10 @@ caps, restart recovery, the `doctor-platform` extraction, a 20-cycle soak and a
 process-investigation increment is also complete: read-only Win32 process
 collection, honest memory accounting, gap-aware process rules and the Memory
 Investigator are recorded in §3.5. The critical-notification increment is
-complete: Rust-enforced eligibility, cooldown/rate limits, local snooze, a
-decision log and real Windows toast acceptance are recorded in §3.8. Security
-checks and remediation are still not authorised.
+implemented: Rust-enforced eligibility, cooldown/rate limits, local snooze and
+a decision log are recorded in §3.8; persistence hardening and partial Windows
+acceptance are recorded in §3.9. Security checks and remediation are still not
+authorised.
 
 **Completed before this increment:**
 

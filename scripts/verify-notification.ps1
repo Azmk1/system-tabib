@@ -11,12 +11,32 @@
 
 param(
     [string]$Binary = "target/debug/system-doctor.exe",
+    [string]$AppId = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe",
+    [string]$Shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\System Doctor.lnk",
+    [switch]$LaunchShortcut,
     [int]$WaitSeconds = 7
 )
 
 $ErrorActionPreference = "Stop"
 $binaryPath = (Resolve-Path $Binary).Path
-$appId = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+$appId = $AppId
+
+$shortcutPath = if ($Shortcut -and (Test-Path -LiteralPath $Shortcut)) {
+    (Resolve-Path -LiteralPath $Shortcut).Path
+} else {
+    $null
+}
+$shortcutAumid = $null
+$shortcutTarget = $null
+if ($shortcutPath) {
+    $shell = New-Object -ComObject Shell.Application
+    $folder = $shell.Namespace((Split-Path -Parent $shortcutPath))
+    $item = $folder.ParseName((Split-Path -Leaf $shortcutPath))
+    if ($item) {
+        $shortcutAumid = [string]$item.ExtendedProperty("System.AppUserModel.ID")
+        $shortcutTarget = [string]$item.ExtendedProperty("System.Link.TargetParsingPath")
+    }
+}
 
 $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 
@@ -32,7 +52,8 @@ function Get-ToastHistory {
 $before = Get-ToastHistory -Id $appId
 $beforeMatching = @($before | Where-Object { $_.Content.GetXml() -match "System Doctor probe" }).Count
 $env:SYSTEM_DOCTOR_NOTIFICATION_PROBE = "1"
-$process = Start-Process -FilePath $binaryPath -PassThru
+$launchPath = if ($LaunchShortcut -and $shortcutPath) { $shortcutPath } else { $binaryPath }
+$process = Start-Process -FilePath $launchPath -PassThru
 Start-Sleep -Seconds $WaitSeconds
 $after = Get-ToastHistory -Id $appId
 $matching = @($after | Where-Object { $_.Content.GetXml() -match "System Doctor probe" })
@@ -44,6 +65,9 @@ if ($process -and -not $process.HasExited) {
 
 $result = [ordered]@{
     app_id               = $appId
+    shortcut             = $shortcutPath
+    shortcut_aumid       = $shortcutAumid
+    shortcut_target      = $shortcutTarget
     before_count         = $before.Count
     after_count          = $after.Count
     new_count            = [Math]::Max(0, $after.Count - $before.Count)

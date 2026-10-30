@@ -1010,13 +1010,14 @@ Status:
 5. **Rules — done for the current five.** Three OS-wide rules and two process
    rules split windows at gaps, carry `limitations` and sources, and report
    `warming_up` instead of healthy on insufficient evidence. No root-cause claim.
-6. **Notifications — done.** D5 policy in Rust, bounded decision log, local
-   snooze and silent Windows delivery; acceptance evidence in
-   [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.8.
+6. **Notifications — implemented, acceptance partial.** D5 policy in Rust,
+   bounded decision log, local snooze and silent Windows submission; crash-safe
+   persistence and remaining delivery limitations are in
+   [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.9.
 7. **Measured background budgets — done** for the process build (§17.5).
-8. **Tests and CI — local pass, hosted run pending.** All local checks, 110 tests,
-   two 20-cycle soaks and native tray interaction pass. The Windows workflow is
-   committed; no GitHub run has executed yet.
+8. **Tests and CI — local pass, hosted run pending.** The Windows workflow is
+   committed; no GitHub run has executed yet. Current local results are in
+   [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.9.
 
 Explicitly **not** in Phase 1: security auditing, any write action, elevation,
 autostart, GPU/thermal sensors, macOS/Linux.
@@ -1040,11 +1041,12 @@ Each step ends with a measurement or a test, not a demo.
    are wired. Foreground tree memory is the open regression.
 8. **Evidence of cost** — Windows CI, longer soak and a memory follow-up.
 
-The remaining risk is no longer the tray, the store boundary, the storage target,
-the process CPU cost or notification delivery. It is the **on-demand Memory
-Investigator cost** (252.6–260.9 MB), the unexplained 10.1 s teardown/488 ms
-process tail, visible-banner/app-identity acceptance and hosted CI. CPU headroom
-is intact; the 606 s notification run measured 0.441 % of one core and 12.08 MB.
+Remaining risks include the **on-demand Memory Investigator cost**
+(252.6–260.9 MB), the unexplained 10.1 s teardown/488 ms process tail, real
+release notification delivery and visible-banner acceptance, and hosted CI.
+Installed-path synthetic notification attribution was confirmed under the app ID,
+not visual delivery. CPU headroom is intact; the earlier 606 s notification run
+measured 0.441 % of one core and 12.08 MB.
 
 ### 17.2 Spike result (verified)
 

@@ -24,6 +24,7 @@ const REASON: Record<NotificationReason, string> = {
   duplicate_active: 'Finding is already active',
   permission_unavailable: 'Windows permission unavailable',
   delivery_failed: 'Delivery failed',
+  persistence_uncertain: 'Notification state is paused',
   submitted_to_windows: 'Submitted to Windows',
 };
 

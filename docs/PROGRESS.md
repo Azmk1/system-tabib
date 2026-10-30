@@ -1,14 +1,14 @@
 # Progress
 
 **North Star:** [`GOAL.md`](GOAL.md).
-**Current milestone:** Phase 1 **critical-notification increment complete,
+**Current milestone:** Phase 1 **notification reliability and closure gate,
 awaiting review**. The tray-resident lifecycle, typed SQLite 24 h history,
 restart recovery, retention, hard caps, gap-split diagnostic windows, per-finding
 limitations, Windows process collection, honest memory accounting, the Memory
 Investigator, on-demand mounting and critical-only notifications are implemented
 and tested. The canonical production build, five-column SQLite accounting,
-native tray path, Windows toast acceptance and lean Windows CI workflow are also
-in place. Security checks, remediation and the rest of Phase 1 remain out of
+native tray path and lean Windows CI workflow are also in place. Windows toast
+acceptance is partial, as detailed in §3.9. Security checks, remediation and the rest of Phase 1 remain out of
 scope.
 
 **Measured result:** the compact schema still keeps 24 h of 1 Hz raw samples at
@@ -90,9 +90,9 @@ Key sources: [Tauri tray](https://v2.tauri.app/learn/system-tray/) ·
 Criterion 0 is the authorised spike; the store/platform increment added 8–10; the
 storage/gap increment added the storage gate, gap splitting and limitations; the
 process increment added real process rows, memory accounting, process rules, the
-Memory Investigator and source labels; the notification increment completes 13.
-Security work and network capture remain outside it. Criterion 7 still lacks a
-side-by-side Task Manager capture.
+Memory Investigator and source labels; notification policy is implemented, but
+criterion 13 remains partially verified. Security work remains outside scope;
+network capture and a side-by-side Task Manager comparison remain pending.
 
 | # | Criterion | Status |
 |---|---|---|
@@ -109,13 +109,14 @@ side-by-side Task Manager capture.
 | 10 | DB ≤ 25 MiB/day, logical process writes ≤ 250 MB/day | **Verified** — 19.22 MiB main / 22.69 MiB main+WAL for 24 h; 142 MB/day logical writes in the notification run, not physical disk writes; process and notification data are not in SQLite |
 | 11 | Spike, burst and sleep/resume gap never fire | **Verified in deterministic tests** — gap, restart-style jump and backwards clock reset the window; physical sleep/resume remains manual |
 | 12 | Evidence, window, confidence, limitations, source | **Verified** — every system and process evidence row carries an API source and is rendered in the dashboard |
-| 13 | Critical-only notifications, deduped | **Verified** — 16 core policy tests + 4 service tests; real Windows toast accepted and retained with silent audio; banner not visually confirmed (§3.8) |
-| 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — Windows workflow committed; local equivalent clean (110 tests); hosted run pending |
+| 13 | Critical-only notifications, deduped | **Partial** — policy and persistence tests pass; a synthetic installed-path probe was accepted and retained under the app ID, but a visible banner and release-path real-finding delivery remain unverified (§3.9) |
+| 14 | fmt, clippy, tests, typecheck, build clean in CI | **Partial** — Windows workflow committed; local equivalent clean (127 tests); hosted run pending |
 | 15 | No runtime network connection | **Partial** — no network code; not captured on the wire |
 
-Count: **13 verified, 3 partial, 0 not started** (16 criteria). Criterion 7
-still lacks the Task Manager side-by-side comparison; 14 still lacks a hosted CI
-run; 15 still lacks a runtime network capture.
+Count: **12 verified, 4 partial, 0 not started** (16 criteria). Criterion 7
+lacks a Task Manager side-by-side comparison; 13 lacks visible-banner and real
+release-finding confirmation; 14 lacks a hosted CI run; 15 lacks a runtime network
+capture.
 
 ---
 
@@ -1261,15 +1262,136 @@ the probe or a known control toast.
   installation/AppUserModelID registration is not part of this increment.
 - Windows permission is read once at service start; changing it later requires a
   restart. Focus Assist/notification settings are not polled.
-- The notification state JSON write is a direct small-file write, not an atomic
-  replace; a crash during that write can reset policy state. The bound and the
-  normal restart path are tested.
+- At the time of this earlier run, notification state used a direct write. The
+  later reliability work and its remaining limits are recorded in §3.9.
 - No real telemetry critical finding occurred during the endurance run; delivery
   was accepted through a synthetic probe that still ran the real policy and
   delivery path. The production release's probe is compiled out.
 - Hosted CI, physical sleep/logoff, Task Manager capture and runtime network
   capture remain open. Foreground tree memory and the process collector's long
   tail retain their prior recorded status.
+
+---
+
+## 3.9 Notification reliability and Phase 1 closure gate
+
+### Persistence and restart safety
+
+Notification state is serialized to a sibling staging file, flushed and synced,
+then replaced using Windows `ReplaceFileW` (or `MoveFileExW` for a first file).
+The previous primary is kept as a backup on ordinary replacement. Windows does
+not support `REPLACEFILE_WRITE_THROUGH`; syncing the staged file is not a promise
+of durability through every power failure or storage-device failure. Windows can
+move the old file to the backup on certain replacement errors; recovery does not
+assume that the destination always remains in place. See
+[Microsoft's ReplaceFileW documentation](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew).
+
+A valid primary is loaded normally only when no interrupted staging/repair file
+exists. A missing or corrupt primary with a valid backup recovers the older
+settings but pauses delivery: a backup may predate a submission or snooze.
+An interrupted write, unreadable state or failed write also pauses delivery. The
+user must explicitly re-enable it; the repaired state reserves the entire global
+allowance for one hour so lost rate-limit history cannot cause a storm. A
+separate recovery staging file preserves evidence if recovery itself crashes.
+On recovery replacement without a backup name, a rare Windows replacement error
+can move the invalid primary; the valid backup is retained, and if neither it nor
+the primary remains readable, delivery remains paused.
+An absent primary, backup and staging files is treated as first launch; losing
+all of them together is indistinguishable from first launch. Directory creation
+failure leaves the notification service unavailable rather than affecting the
+monitoring service.
+
+Each eligible batch is reserved and persisted before any call to Windows. A
+crash during the OS call therefore consumes the allowance without asserting that
+the toast was displayed. A failed submission also consumes its reservation; a
+crash before a submission may suppress a notification conservatively. Runtime
+cooldowns for submissions made in the current run use monotonic time. Records
+loaded after restart, including recovery reservations, continue to use wall time:
+a backward jump suppresses, but a forward jump can prematurely expire their
+limits, whether it happens across or after restart. It cannot be reliably
+distinguished from elapsed time without a trusted persistent clock.
+
+### Installed notification identity
+
+The existing NSIS per-user installation generated a Start Menu shortcut with
+AppUserModelID `dev.systemdoctor.desktop`. A debug probe launched from the
+installed path through that shortcut produced one new silent toast in Windows
+notification history under that app ID, not PowerShell. This proves OS
+acceptance and retention attributed to the app ID for the synthetic probe; it
+does not prove that a visible banner appeared. The probe binary was debug-only
+and temporarily substituted at the installed path; the production binary was
+restored afterward. A real critical finding through the final release has not
+been observed.
+
+### Acceptance checklist
+
+- **Implemented and locally verified:** atomic replacement tests, policy gating,
+  cooldown/snooze restart behavior, bounded history and queues, local full Rust
+  and frontend checks, and the production build. Current run details follow below.
+- **Partially verified:** installed-path synthetic toast attribution and Windows
+  history; actual release finding and banner remain unobserved. Physical disk
+  writes, 24-hour real-time retention and on-wire network behavior are not proven.
+- **Known outliers retained:** 10.1 s WebView2 teardown and 488 ms process-pass
+  peak in earlier runs; neither is claimed fixed. On-demand Memory Investigator
+  tree private memory remains approximately 253–261 MB in prior measurements.
+- **Manual / external acceptance pending:** hosted CI, physical sleep/resume,
+  Windows logoff, Task Manager side-by-side comparison, network capture and a
+  visually observed production toast. See the procedures in §3.7.
+- **Deferred:** adaptive sampling and later-phase capabilities, including
+  security, remediation, cleanup and startup management; none was added here.
+
+### Local regression results
+
+`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace --all-targets` (127 tests), `npm run typecheck`,
+`npm run build`, and `npm run build:release` passed locally. The focused
+notification runs passed 19 service tests and 18 core policy tests. Native tray
+Open and Quit passed with actual overflow-menu clicks (62 ms reopen, 230 ms Quit),
+exit 0 and no WebView2 survivors. A 20-cycle close/reopen run passed, with
+continued system and process sampling and exit 0. These lifecycle checks were
+performed on the preceding release build, not the later rebuilt binary.
+
+### Production endurance and I/O
+
+On Windows 11 Home 26300, i5-10500H, Balanced power and normal user permissions,
+the canonical release binary (SHA-256
+`12a8a22a71c26929044914548c99e28e259c8eb19b264aab0518bb4ecb9d72ac`)
+ran for **604.8 uninterrupted seconds**, 2026-10-29 22:08:16–22:18:20 EDT,
+with the dashboard destroyed, 1 s telemetry, 5 s process sampling and SQLite
+persistence enabled. The harness uses an env-gated status file and remote
+debugging for measurement; this is not an entirely uninstrumented run. Startup
+was 525 ms, reopen 1,069 ms; 619 UI-observed samples and 124 process collections
+were reported. Two earlier reliability attempts ended with `host exited during
+measurement`; their cause was not established and they are not passing results.
+
+| Measurement | Current run | Prior notification baseline |
+|---|---:|---:|
+| Duration | 604.8 s | 606.0 s |
+| Background CPU, one core | 0.377% | 0.441% |
+| Private memory p95 / maximum | 12.76 / 12.82 MiB | 12.08 / 12.20 MiB |
+| Working set p95 | 35.06 MiB | 34.64 MiB |
+| WebView2 at end of closed run | 0 | 0 |
+| Logical process write I/O | 1,073,103 B | 994,992 B |
+
+These are single runs on a busy desktop; differences are observations, not a
+controlled speedup or isolated notification-persistence cost. No critical finding
+occurred and the notification decision history stayed empty, so this run does not
+measure I/O for an actual atomic notification-state write. Logical process write
+counters include other writes and are not physical disk writes. Notification
+policy evaluated 620 reports, last 0 µs / peak 24 µs, with capacity 1 and zero
+report drops. The SQLite writer peaked at 15/64 queued samples, with zero drops;
+the process collector's peak was 33.849 ms. Neither the earlier process latency
+nor WebView2 teardown outlier is claimed resolved.
+
+At the end snapshot, SQLite main was **864,256 B**, WAL **964,112 B** and SHM
+**32,768 B**: main + WAL **1,828,368 B**, all three **1,861,136 B**. Since the
+pre-launch snapshot, main + WAL grew 964,112 B; main + WAL + SHM grew 996,880 B.
+The 25 MiB telemetry budget continues to cover main + WAL, not SHM or the
+separate local notification state. This short run does not establish 24-hour
+physical writes or an incremental persistence-I/O cost.
+
+Formal Phase 1 closure remains a user decision after reviewing the remaining
+partial and manual checks; implementation alone is not evidence that they passed.
 
 ---
 
@@ -1357,10 +1479,10 @@ the probe or a known control toast.
 - Process history is memory-only and resets at gaps/restart; 157–158 protected
   processes are unavailable without elevation and are shown as null, not zero.
 - Security checks, remediation, autostart, hosted CI, network capture and
-  macOS/Linux remain absent. Notifications are implemented but their visible
-  banner, Windows app identity, hosted CI and network capture remain unverified.
-  The notification state file is a direct small-file write and can reset policy
-  state if a crash interrupts that write; the normal restart path is tested.
+  macOS/Linux remain absent. The installed-path synthetic notification was
+  attributed to the app ID, but a visible banner and a real critical finding
+  through the final release remain unverified (§3.9). Crash-safe persistence is
+  implemented with conservative recovery, subject to the stated limits.
 - There is no audit table yet because there are no interventions. When one is
   added it must not share metric retention.
 - Native tray Open and Quit passed 5/5 (one physical overflow right-click); the

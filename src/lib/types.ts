@@ -230,6 +230,7 @@ export type NotificationReason =
   | 'duplicate_active'
   | 'permission_unavailable'
   | 'delivery_failed'
+  | 'persistence_uncertain'
   | 'submitted_to_windows';
 
 export interface NotificationDecision {

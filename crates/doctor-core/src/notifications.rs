@@ -51,6 +51,10 @@ pub enum NotificationReason {
     DuplicateActive,
     PermissionUnavailable,
     DeliveryFailed,
+    /// The persisted policy state is unreadable. Delivery is paused until the
+    /// user explicitly re-enables it; resetting cooldowns silently would make
+    /// a damaged file a rate-limit bypass.
+    PersistenceUncertain,
     /// The OS accepted the request. This is not proof that a toast was shown.
     SubmittedToWindows,
 }
@@ -189,11 +193,21 @@ pub struct EvaluationContext {
     pub permission: NotificationPermission,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum PersistenceState {
+    #[default]
+    Healthy,
+    Recovered,
+    Uncertain,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NotificationPolicy {
     settings: NotificationSettings,
     state: NotificationState,
     dirty: bool,
+    persistence: PersistenceState,
+    persistence_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -214,7 +228,69 @@ impl NotificationPolicy {
             settings: persisted.settings,
             state: persisted.state,
             dirty: false,
+            persistence: PersistenceState::Healthy,
+            persistence_detail: None,
         }
+    }
+
+    /// A backup may predate an already submitted notification, so recovery
+    /// remains paused until the user explicitly re-enables notifications.
+    pub fn from_recovered(persisted: NotificationPersisted, detail: impl Into<String>) -> Self {
+        let mut policy = Self::from_persisted(persisted);
+        policy.settings.enabled = false;
+        policy.persistence = PersistenceState::Recovered;
+        policy.persistence_detail = Some(detail.into());
+        policy
+    }
+
+    /// Conservative state for a damaged file with no valid backup. Delivery is
+    /// disabled until an explicit user action successfully writes a new state.
+    pub fn from_uncertain(detail: impl Into<String>) -> Self {
+        let mut policy = Self::default();
+        policy.settings.enabled = false;
+        policy.persistence = PersistenceState::Uncertain;
+        policy.persistence_detail = Some(detail.into());
+        policy
+    }
+
+    pub fn persistence_uncertain(&self) -> bool {
+        self.persistence != PersistenceState::Healthy
+    }
+
+    /// Recovery cannot reconstruct recent submissions. Reserve the whole global
+    /// allowance for one hour before permitting new notifications.
+    pub fn prepare_recovery(&mut self, now_wall_ms: u64) {
+        self.state.deliveries.clear();
+        for index in 0..GLOBAL_LIMIT {
+            self.state.deliveries.push(NotificationDelivery {
+                rule_id: format!("recovery.{index}"),
+                key: format!("recovery.{index}"),
+                wall_ms: now_wall_ms,
+                mono_ms: None,
+            });
+        }
+        self.dirty = true;
+    }
+
+    pub fn recovered(&self) -> bool {
+        self.persistence == PersistenceState::Recovered
+    }
+
+    pub fn mark_persistence_healthy(&mut self) {
+        if self.persistence != PersistenceState::Healthy {
+            self.persistence = PersistenceState::Healthy;
+            self.persistence_detail = None;
+        }
+    }
+
+    /// A write failure pauses delivery rather than retrying once per report.
+    /// Retrying a full disk every second would add I/O without making progress;
+    /// the next explicit user action attempts the write again.
+    pub fn mark_persistence_uncertain(&mut self, detail: impl Into<String>) {
+        self.settings.enabled = false;
+        self.persistence = PersistenceState::Uncertain;
+        self.persistence_detail = Some(detail.into());
+        self.dirty = false;
     }
 
     pub fn persisted(&self) -> NotificationPersisted {
@@ -280,15 +356,14 @@ impl NotificationPolicy {
             failed: stats.failed,
             queue_capacity: stats.queue_capacity,
             dropped_reports: stats.dropped_reports,
-            detail: None,
+            detail: self.persistence_detail.clone(),
         }
     }
 
     /// Evaluates one report and returns the notifications that may be submitted.
     ///
-    /// The caller must call [`Self::record_submitted`] or [`Self::record_failed`]
-    /// for each returned request. Until then it is not marked active, so a
-    /// concurrent command cannot be silently bypassed by delivery ordering.
+    /// Reserve each request durably before calling the OS, then record the
+    /// submission or failure without claiming that a banner was displayed.
     pub fn evaluate(
         &mut self,
         report: &DiagnosticReport,
@@ -330,6 +405,19 @@ impl NotificationPolicy {
             .retain(|key| current.contains(key.as_str()));
         if self.state.active_keys.len() != before {
             self.dirty = true;
+        }
+
+        if self.persistence_uncertain() {
+            for (finding, key) in &eligible {
+                self.record_decision(
+                    context.now_wall_ms,
+                    finding,
+                    key,
+                    NotificationReason::PersistenceUncertain,
+                    self.persistence_detail.clone(),
+                );
+            }
+            return Vec::new();
         }
 
         if !self.settings.enabled {
@@ -425,7 +513,13 @@ impl NotificationPolicy {
         requests
     }
 
-    pub fn record_submitted(&mut self, request: &NotificationRequest, context: EvaluationContext) {
+    /// Persist this reservation before invoking the OS. A crash during delivery
+    /// then consumes the allowance rather than allowing a duplicate on restart.
+    pub fn reserve_submission(
+        &mut self,
+        request: &NotificationRequest,
+        context: EvaluationContext,
+    ) {
         self.state.deliveries.push(NotificationDelivery {
             rule_id: request.rule_id.clone(),
             key: request.key.clone(),
@@ -433,6 +527,17 @@ impl NotificationPolicy {
             mono_ms: context.now_mono_ms,
         });
         self.add_active(&request.key);
+        self.dirty = true;
+    }
+
+    pub fn record_submitted(&mut self, request: &NotificationRequest, context: EvaluationContext) {
+        if !self.state.deliveries.iter().any(|delivery| {
+            delivery.key == request.key
+                && delivery.wall_ms == context.now_wall_ms
+                && delivery.mono_ms == context.now_mono_ms
+        }) {
+            self.reserve_submission(request, context);
+        }
         self.state.decisions.push(NotificationDecision {
             decided_at_ms: context.now_wall_ms,
             rule_id: request.rule_id.clone(),
@@ -1182,6 +1287,72 @@ mod tests {
         }
         assert!(policy.decisions().len() <= MAX_DECISIONS);
         assert!(policy.persisted().state.decisions.len() <= MAX_DECISIONS);
+    }
+
+    #[test]
+    fn uncertain_persistence_blocks_delivery_and_is_explicit() {
+        let mut policy = NotificationPolicy::from_uncertain("state is unreadable");
+        assert!(!policy.settings().enabled);
+        assert!(policy.persistence_uncertain());
+        let critical = report(
+            10_000,
+            vec![finding(
+                "cpu.sustained_high",
+                Severity::Critical,
+                Confidence::High,
+                false,
+            )],
+        );
+        assert!(policy.evaluate(&critical, ctx(10_000, 0)).is_empty());
+        assert!(
+            policy
+                .decisions()
+                .iter()
+                .any(|decision| { decision.reason == NotificationReason::PersistenceUncertain })
+        );
+        assert!(
+            policy
+                .dashboard(
+                    NotificationPermission::Granted,
+                    NotificationRuntimeStats::default()
+                )
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("unreadable"))
+        );
+    }
+
+    #[test]
+    fn recovered_state_stays_paused_until_explicit_repair() {
+        let mut policy = NotificationPolicy::from_recovered(
+            NotificationPersisted::default(),
+            "recovered from backup",
+        );
+        assert!(policy.recovered());
+        assert!(policy.persistence_uncertain());
+        assert!(!policy.settings().enabled);
+        assert!(!policy.dirty());
+        assert_eq!(
+            policy
+                .dashboard(
+                    NotificationPermission::Granted,
+                    NotificationRuntimeStats::default()
+                )
+                .detail
+                .as_deref(),
+            Some("recovered from backup")
+        );
+        policy.mark_persistence_healthy();
+        assert!(!policy.recovered());
+        assert!(
+            policy
+                .dashboard(
+                    NotificationPermission::Granted,
+                    NotificationRuntimeStats::default()
+                )
+                .detail
+                .is_none()
+        );
     }
 
     #[test]
