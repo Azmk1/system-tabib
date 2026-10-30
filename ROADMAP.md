@@ -195,8 +195,10 @@ Delivered:
   hydrates cloud placeholders; hard-link deduplication; logical/allocated size;
   bounded folder/file/candidate retention; evidence-based artifact risk labels;
   explicit partial-coverage reporting. Release scan of `C:\Windows`: 220,731
-  files / 203,366 folders in 27.16 s, 51 unreadable folders marked partial. No
-  cleanup, deletion or persistence exists.
+  files / 203,366 folders in 27.16 s, 51 unreadable folders marked partial. A
+  whole-`C:\` attempt reached the 4 M-entry cap after 466.6 s and is explicitly
+  partial, so volume-scale completion is still open. No cleanup, deletion or
+  persistence exists.
 
 Scope (remaining):
 

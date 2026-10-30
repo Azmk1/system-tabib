@@ -31,9 +31,9 @@ pub struct ScanLimits {
 impl Default for ScanLimits {
     fn default() -> Self {
         Self {
-            max_entries: 2_000_000,
+            max_entries: 4_000_000,
             max_duration_ms: 900_000,
-            max_link_entries: 1_000_000,
+            max_link_entries: 2_000_000,
             max_depth: 256,
             max_entries_per_dir: 200_000,
         }
@@ -647,6 +647,13 @@ impl Scanner {
             summary.incomplete = true;
             return summary;
         }
+        if self.started.elapsed() >= Duration::from_millis(self.limits.max_duration_ms) {
+            self.truncated = true;
+            self.halting = Some(ScanState::Complete);
+            self.note_issue("The scan duration limit was reached; the scan is incomplete.");
+            summary.incomplete = true;
+            return summary;
+        }
         let handle = match open_dir(path) {
             Ok(handle) => handle,
             Err(error) => {
@@ -703,6 +710,12 @@ impl Scanner {
                 self.truncated = true;
                 self.halting = Some(ScanState::Complete);
                 self.note_issue("The entry limit was reached; the scan is incomplete.");
+                return false;
+            }
+            if self.started.elapsed() >= Duration::from_millis(self.limits.max_duration_ms) {
+                self.truncated = true;
+                self.halting = Some(ScanState::Complete);
+                self.note_issue("The scan duration limit was reached; the scan is incomplete.");
                 return false;
             }
             if entries_in_dir > self.limits.max_entries_per_dir {

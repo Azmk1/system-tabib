@@ -266,6 +266,28 @@ fn handle_publishes_completion_and_status() {
 }
 
 #[test]
+fn duration_limit_stops_the_scan_as_partial() {
+    let fixture = Fixture::new("duration");
+    fixture.file("one.bin", 10);
+    let result = scan_once(
+        &fixture.root,
+        ScanLimits {
+            max_duration_ms: 0,
+            ..ScanLimits::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+    );
+    assert_eq!(result.state, ScanState::Complete);
+    assert!(result.truncated, "a zero duration budget must truncate");
+    assert!(!result.complete);
+    assert!(
+        result.issues.iter().any(|issue| issue.contains("duration")),
+        "missing duration issue: {:?}",
+        result.issues
+    );
+}
+
+#[test]
 fn a_second_handle_can_scan_after_the_first_finishes() {
     let fixture = Fixture::new("restart");
     fixture.file("one.bin", 10);

@@ -997,8 +997,9 @@ thread, or store a huge inventory in the 25 MiB telemetry database. A path-based
 - Deduplicate hard links by file ID within the scan, accumulate logical length
   and directory-entry allocation separately, and report duplicate-link counts.
   Refuse network/UNC and reparse-point roots; run unelevated.
-- Bound work and output: 2 M entries, 15 min, depth 256, 200 k entries/dir, 1 M
-  link IDs; retain 512 folders, 200 files, 100 candidates, 20 issues; publish
+- Bound work and output: 4 M entries, 15 min (checked during the walk), depth
+  256, 200 k entries/dir, 2 M link IDs; retain 512 folders, 200 files, 100
+  candidates, 20 issues; publish
   progress at most every 250 ms and poll at 600 ms only while running.
 - Persist nothing. The result is an in-memory snapshot owned by one handle;
   closing the dashboard cancels it and Quit joins it. No cleanup or deletion
@@ -1010,7 +1011,10 @@ thread, or store a huge inventory in the 25 MiB telemetry database. A path-based
 as partial, and used 97.9% of one core with 276.8 MB tree-private p95 while the
 dashboard was open. Cancelling at 3 s left 1.91% one core; a closed-dashboard
 control was 0.49% / 11.12 MB. Volume total matched Windows exactly; the 21.7%
-gap against a PowerShell sum is the expected hard-link double count.
+gap against a PowerShell sum is the expected hard-link double count. A whole
+`C:\` scan still hit the 4 M-entry cap after 466.6 s and 87% of reported used
+space, so it is a partial result; completing normal large volumes needs a faster
+inventory path, not a larger unbounded walk.
 
 **Rejected:** following links with a post-hoc cycle guard; reading contents to
 identify duplicates; treating modification age as proof of disuse; storing an

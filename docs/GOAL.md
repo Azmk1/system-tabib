@@ -93,8 +93,10 @@ logical/allocated size split, bounded folder/file/candidate retention and
 evidence-based artifact labels. A release scan of `C:\Windows` examined 220,731
 files / 203,366 folders in 27.16 s, deduplicated 64,263 links and reported 51
 unreadable folders as partial; scan CPU was 97.9 % of one core and returned to
-0.46 % after completion. Idle background monitoring stayed at 0.49 % one core /
-11.12 MB private p95. The suite is now 147 tests. No cleanup or deletion exists.
+0.46 % after completion. A whole-volume `C:\` attempt hit the 4 M-entry cap after
+466.6 s and 87 % of reported used space, so volume completion is still open.Idle background monitoring stayed at 0.387 % one core /
+11.33 MB private p95. The
+suite is now 148 tests. No cleanup or deletion exists.
 
 Remaining Phase 1 — hosted CI, the runtime network check and the unresolved
 foreground/collector outliers — is not authorised. D2/D5/D6 were approved after

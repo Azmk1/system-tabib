@@ -13,12 +13,17 @@ directory cycles are also rejected by file ID. Hard links are counted once by
 file ID, logical size is reported separately from allocated size, and cloud
 placeholders are skipped without recall.
 
-Measured on the canonical release build (`npm run build:release`) on 2026-10-29:
+Measured on release builds (`npm run build:release`) on 2026-10-29:
 
 | Scan | Files / folders | Duration | Logical / allocated | Links deduped | Coverage |
 |---|---:|---:|---:|---:|---|
 | Repository | 29,292 / 3,696 | 471 ms | 17.46 / 17.49 GiB | 4,001 | complete |
 | `C:\Windows` | 220,731 / 203,366 | 27.16 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable folders |
+
+A repeat of the same `C:\Windows` scan on the final build took 97.3 s (220,732
+files, same folders), so duration is cache- and load-dependent rather than a
+fixed cost.
+| `C:\` (whole volume) | 2,651,125 / 1,188,857 | 466.6 s | 366.7 / 368.5 GiB | 624,820 | partial: entry/directory caps, 590 unreadable folders |
 
 The `C:\Windows` scan is deliberately a large non-private tree, not a full
 volume scan. Its logical total is 21.7% below PowerShell's 54.76 GB sum because
@@ -27,31 +32,48 @@ PowerShell counts the 64,263 hard links again; the file count agrees exactly
 486,882,144,256 B; available space differed by 65,536 B between adjacent
 instants. The repository's 1.89 GiB gap is the same hard-link effect.
 
+The whole-volume `C:\` scan is also partial: it stopped at the **4,000,000-entry**
+limit (and a 200,000-entry directory limit) after 2,651,125 files and 1,188,857
+folders, skipped 22,794 reparse points, could not open 590 folders, and reached
+the 2,000,000-file link-tracking limit. Its logical and allocated totals are
+87.3% and 87.7% of the 420.1 GiB Windows reports used. The residual is expected:
+inaccessible and excluded trees, the entry cap and filesystem metadata are not in
+the walk, while late hard-link duplicates may be counted again after the link
+cap. The UI therefore labels this result **partial / limit reached**, never a
+complete drive analysis; it does not establish a reclaimable-space figure.
+
 While scanning with the dashboard open (87 samples at ~250 ms), process-tree
 private memory was **276.75 MB p95 / 276.82 MB max**, working set 497.21 MB max,
 and **97.9% of one core / 8.16% of the 12-thread machine** over 28.55 s. This is
 an on-demand scan cost, not an idle budget. CPU fell to 0.46% of one core after
 the terminal state. Cancelling at 3 s ended `cancelled` with 45,360 files and
 6,771 folders examined, 260.96 MB private p95, and 1.91% of one core after
-cancellation. A 60 s closed-dashboard control run measured **0.49% one core,
-11.12 MB private p95 and zero WebView2 processes**, so the idle budgets are
-unchanged. DevTools status probes took 125.8 ms p50 / 149.1 ms p95 / 170.4 ms
+cancellation. A final-build `C:\Windows` repeat used 254.63 MB tree-private p95
+at 37.5% one core. The whole-volume scan took 466.6 s, averaged **41.2% of one
+core / 3.43% of total**, peaked at **307.14 MB private p95 / 317.3 MB max**,
+555.91 MB working set, and returned to 2.92% one core after completion; it
+remains a partial result. A 60 s closed-dashboard control run measured **0.387% one core,
+11.33 MB private p95 and zero WebView2 processes** (0.49% / 11.12 MB on the
+preceding build), so the idle budgets are unchanged. DevTools status probes took 125.8 ms p50 / 149.1 ms p95 / 170.4 ms
 max during the scan against a ~110–150 ms idle round trip; progress counts
 advanced throughout.
 
-Implementation commit: **`21519bc`**. Final release binary: **5,050,880 B**, SHA-256
-`bd93f707b255e1290d1aec3f6492cb907b91b4ec54e62ae2472b3b1e33e1594f`.
+First implementation commit: **`21519bc`**; the bounded volume-limit follow-up
+is recorded below. Final release binary: **5,050,880 B**, SHA-256
+`1e05a1601feb1ca89543f7e2f6ffd7613737b1a3b653e259529c6ab68c3a4eda`.
 
-Tests: **147** Rust tests pass (including 12 Windows filesystem fixtures with a
-real junction, hard links, cancellation, entry limits and retention caps), plus
-fmt, clippy `-D warnings`, typecheck, frontend build and the canonical production
-build. Twenty lifecycle cycles passed with zero failures, continued system and
+Tests: **148** Rust tests pass (including 13 Windows filesystem fixtures with a
+real junction, hard links, cancellation, entry limits, duration limits and
+retention caps), plus fmt, clippy `-D warnings`, typecheck, frontend build and the
+canonical production build. Twenty lifecycle cycles passed with zero failures, continued system and
 process sampling, and zero WebView2 survivors after Quit.
 
 Limitations: unelevated scans cannot enter protected folders; allocated size is
 the directory entry's allocation, not a sparse/compressed physical measurement;
-hard-link tracking is capped at one million file IDs and reports when the cap is
-reached; cloud detection depends on recall/offline attributes; retained paths
+hard-link tracking is capped at two million file IDs and reports when the cap is
+reached; a whole-volume scan can still hit the four-million-entry or
+200,000-entry-per-directory caps, so it is labelled partial rather than a drive
+total; cloud detection depends on recall/offline attributes; retained paths
 are relative to the root and bounded (512 folders, 200 files, 100 candidates,
 20 issues); the dashboard is the only consumer, so closing it cancels a running
 scan. No cleanup, deletion, quarantine, Docker pruning or privileged scan exists.
@@ -83,7 +105,7 @@ Investigator collapsed and **252.6–260.9 MB** when opened on demand. Six-launc
 startup is **415–506 ms** to window and **1.53–1.77 s** to first data; the 998 ms
 endurance first launch is retained as an outlier. Native tray Open/Quit passed
 (58 ms / 650 ms, exit 0, zero survivors), and **110 local tests** plus typecheck,
-fmt, clippy and the canonical production build pass; the current tree has **147**
+fmt, clippy and the canonical production build pass; the current tree has **148**
 tests after the storage increment. The previous 742 B/row,
 62.8 ms and dev-server build results are preserved as history in §3.3, §3.5 and
 §3.6, not tuned away.
@@ -1489,8 +1511,10 @@ partial and manual checks; implementation alone is not evidence that they passed
 | CI criterion was open | Lean Windows workflow added; local equivalent clean, hosted run pending (§3.7) |
 | Process latency probe first churn run reached 322 ms p95 | Preserved, not averaged; two later 120-pass runs were 16.0/16.8 ms p95 and the product run peaked at 27.3 ms (§3.7) |
 | Notification state was described as resetting on restart | Monotonic runtime + persisted wall timestamps/active keys; restart, cooldown and rate tests (§3.8) |
-| Storage scan entry caps were incremented with the file counter | A separate per-directory entry counter drives the 2 M/200 k limits; fixture tests cover both |
+| Storage scan entry caps were incremented with the file counter | A separate per-directory entry counter drives the 4 M/200 k limits; fixture tests cover both |
 | The first storage resource run sampled once because cached NTFS enumeration finished in 471 ms | Repeated on `C:\Windows` (27.16 s) with the sampler in the loop: 87 samples; cancellation run: 15 samples |
+| Full-volume scan hit the 2 M cap at 56% and the configured 15-minute guard was never checked | Limits raised to 4 M entries / 2 M link IDs and the duration guard is enforced during the walk; the volume result is still partial and labelled so |
+| The panel chip said `complete` while coverage said `Partial scan` | The chip now shows `partial` whenever a terminal result has `complete = false`; verified on the final build |
 | Two same-rule objects in one report could both submit | Per-rule cooldown covers the whole batch; regression test (§3.8) |
 
 ---

@@ -688,8 +688,9 @@ length and directory-entry allocation are accumulated separately. Inaccessible
 and vanished directories set `complete = false` and produce an explicit partial
 result.
 
-Bounds: 2,000,000 entries, 15 minutes, depth 256, 200,000 entries per directory
-and 1,000,000 tracked link IDs. Retained output is capped at 512 folders, 200
+Bounds: 4,000,000 entries, 15 minutes, depth 256, 200,000 entries per directory
+and 2,000,000 tracked link IDs. The duration guard is checked while walking,
+not only at the end. Retained output is capped at 512 folders, 200
 files, 100 candidates and 20 issues; progress is published at most every 250 ms.
 The UI polls every 600 ms only while a scan runs. Classification uses names plus
 project markers or environment files (for example `package.json`, `Cargo.toml`,
@@ -699,10 +700,14 @@ move, prune or elevation path exists.
 
 Real-machine result: a 27.16 s `C:\Windows` scan examined 220,731 files and
 203,366 folders, deduplicated 64,263 hard links and reported 51 unreadable
-folders as partial. CPU was 97.9% of one core during the scan (an on-demand
+folders as partial. A whole-volume `C:\` scan reached the 4 M-entry cap after
+466.6 s (2.65 M files / 1.19 M folders), 590 unreadable folders and 22,794
+skipped reparse points; it is labelled partial and is not reconciled to used
+space. CPU was 97.9% of one core during the scan (an on-demand
 cost), tree private memory 276.8 MB p95 with the dashboard open, and 0.46% of one
 core after the terminal state; cancellation returned to 1.91%. A closed-dashboard
-control run stayed at 0.49% / 11.12 MB. Full evidence: `docs/PROGRESS.md` top
+control run stayed at 0.387% / 11.33 MB (0.49% / 11.12 MB on the preceding
+build). Full evidence: `docs/PROGRESS.md` top
 section.
 
 ---

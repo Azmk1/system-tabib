@@ -141,7 +141,17 @@ function StoragePanel({ defaultRoot }: { defaultRoot: string }) {
       title="Storage Investigator"
       code="SSD"
       className="panel--storage"
-      meta={<span className="chip">{status ? STATE_LABEL[status.progress.state] : 'idle'}</span>}
+      meta={
+        <span className="chip">
+          {status
+            ? status.progress.state === 'complete' &&
+              status.result !== null &&
+              !status.result.complete
+              ? 'partial'
+              : STATE_LABEL[status.progress.state]
+            : 'idle'}
+        </span>
+      }
     >
       <p className="storage__readonly" role="note">
         Read-only analysis — no files changed. Reparse points, junctions, symlink targets and

@@ -175,8 +175,11 @@ for **220,731 files / 203,366 folders**, deduplicated 64,263 hard links, and
 reported 51 unreadable folders as partial. It used **97.9 % of one core / 8.16 %
 of the 12-thread machine** while scanning, with **276.8 MB tree-private p95** and
 the dashboard open; CPU returned to 0.46 % after completion and 1.91 % after a
-3 s cancel. A closed-dashboard control remained at 0.49 % / 11.12 MB private p95
-with zero WebView2 processes. These are scan-time costs, not idle budgets.
+3 s cancel. A closed-dashboard control remained at 0.387 % / 11.33 MB private
+p95 with zero WebView2 processes. These are scan-time costs, not idle budgets. A
+whole-`C:\` attempt reached the 4 M-entry cap after 466.6 s and 87% of reported
+used space, so it is shown as partial; a complete volume-scale inventory remains
+future work.
 
 Background measured over 606.0 s on the final notification binary; foreground over
 six 121 s runs at a 1 s sample interval on an i5-10500H, Balanced power plan. All foreground
