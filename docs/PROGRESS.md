@@ -39,7 +39,7 @@ unchanged. DevTools status probes took 125.8 ms p50 / 149.1 ms p95 / 170.4 ms
 max during the scan against a ~110–150 ms idle round trip; progress counts
 advanced throughout.
 
-Final release binary: **5,050,880 B**, SHA-256
+Implementation commit: **`21519bc`**. Final release binary: **5,050,880 B**, SHA-256
 `bd93f707b255e1290d1aec3f6492cb907b91b4ec54e62ae2472b3b1e33e1594f`.
 
 Tests: **147** Rust tests pass (including 12 Windows filesystem fixtures with a
