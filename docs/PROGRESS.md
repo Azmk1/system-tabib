@@ -20,8 +20,8 @@ Scanner measurements used the 18:05 release build (5,228,032 B, SHA-256
 `720647426d115fe6e493800162e8c61c203e3c43c3ca19989c72f452f475a772`). The final
 canonical build is the same size with SHA-256
 `a9a9090263c1f7b5e85686ea0c66981ad2363188c515b580112a98c100093357`; the only
-subsequent source change was the dashboard's revalidation filter, not scanner
-code. Both measured 2026-10-30 on the same Windows 11 / i5-10500H machine as
+subsequent source changes were the dashboard's revalidation filter and a
+plan-path validation hardening, neither scanner code. Both measured 2026-10-30 on the same Windows 11 / i5-10500H machine as
 Phase 2A:
 
 | Scan | Files / folders | Duration | Logical / allocated | Links deduped | Coverage |
