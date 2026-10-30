@@ -175,10 +175,10 @@ scripts/                  build, inspection and measurement tooling
 | Binary | 4.73 MiB, frontend 79 kB gzipped | — |
 
 On-demand storage scan (Phase 2B release build, 2026-10-30): `C:\Windows` took
-**24.5–25.7 s warm** and **55.7 s cold** for **220,733 files / 203,367 folders**,
+**24.5–25.7 s warm** and **57.2 s cold** for **220,736 files / 203,367 folders**,
 deduplicated 64,263 hard links, and reported 51 unreadable folders as partial;
-the cold app run used **57.5 % of one core**, **258 MB tree-private p95 / 305 MB
-max**, with status probes at 113–129 ms. A warm whole-`C:\` app run traversed
+the cold app run used **56.9 % of one core**, **253 MB tree-private p95 / 294 MB
+max**, with status probes at 112–129 ms. A warm whole-`C:\` app run traversed
 **2,664,079 files / 1,479,494 folders** in **398.4 s** (the cold example took
 613.9 s) and **368.3 / 370.1 GiB**, hitting no entry, link or duration cap; it is
 still labelled partial because 590 protected folders were unreadable (88.3 % of

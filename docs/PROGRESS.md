@@ -30,7 +30,7 @@ Phase 2A:
 | Repository (2B, warm example) | 35,289 / 4,001 | 359–433 ms | 19.31 / 19.35 GiB | 6,438 | complete |
 | `C:\Windows` (2A baseline) | 220,731 / 203,366 | 27.16 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable |
 | `C:\Windows` (2B, warm example) | 220,733 / 203,367 | 24.48–25.66 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable |
-| `C:\Windows` (2B app, cold) | 220,733 / 203,367 | 55.66 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable |
+| `C:\Windows` (2B app, cold) | 220,736 / 203,367 | 57.17 s | 39.93 / 39.32 GiB | 64,263 | partial: 51 unreadable |
 | `C:\` (2A baseline) | 2,651,125 / 1,188,857 | 466.6 s | 366.7 / 368.5 GiB | 624,820 | partial: 4 M entry/directory caps, 590 unreadable |
 | `C:\` (2B example, cold) | 2,662,572 / 1,479,358 | 613.9 s | 367.8 / 369.6 GiB | 625,266 | partial: 590 unreadable; no work cap reached |
 | `C:\` (2B app, warm) | 2,664,079 / 1,479,494 | 398.4 s | 368.3 / 370.1 GiB | 626,749 | partial: 590 unreadable; no work cap reached |
@@ -45,14 +45,14 @@ example is recorded rather than discarded. The 2A whole-volume result was 87.3%
 used and still leaves 590 protected folders out. Neither figure is a
 filesystem-coverage percentage.
 
-The `C:\Windows` app run (dashboard open) sampled 185 points at 250 ms: **57.5%
-of one core / 4.79% of the 12-thread machine**, 32.75 CPU-seconds, **257.98 MB
-tree-private p95 / 305.05 MB max**, **479.93 MB working-set p95 / 542.89 MB
-max**, and six WebView2 processes. DevTools status probes were **113.4 ms p50 /
-123.4 ms p95 / 129 ms max**, so the UI remained responsive while counts advanced.
-After the terminal state the tree returned to **0.98% of one core** and private
-memory fell from 304.66 MB to 288.18 MB. This is an on-demand scan cost, not an
-idle budget.
+The final-build `C:\Windows` app run (dashboard open) sampled 189 points at 250
+ms: **56.94% of one core / 4.75% of the 12-thread machine**, 33.12 CPU-seconds,
+**252.66 MB tree-private p95 / 293.66 MB max**, **483.41 MB working-set p95 /
+531.53 MB max**, and six WebView2 processes. DevTools status probes were **112.5
+ms p50 / 123.1 ms p95 / 129.3 ms max**, so the UI remained responsive while
+counts advanced. After the terminal state the tree returned to **2.98% of one
+core** over the 3 s idle sample, with private memory at 293.18 MB. This is an
+on-demand scan cost, not an idle budget.
 
 The whole-volume app run sampled **1,271 points** at 250 ms: **54.29% of one
 core / 4.52% of the 12-thread machine**, **216.64 CPU-seconds**, **262.29 MB
