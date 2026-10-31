@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use cleanup::CleanupService;
+use doctor_core::cleanup::{CleanupDashboard, CleanupPreview};
 use doctor_core::storage::{ScanResult, ScanState, StorageStatus};
 use doctor_core::storage_plan::{
     PlanValidation, RevalidationRecord, StoragePlan, StoragePlanRequest, build_storage_plan,
@@ -45,6 +47,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+mod cleanup;
 mod notifications;
 
 /// Either a running monitor or the reason it could not start.
@@ -249,7 +252,14 @@ fn resume_notifications(state: State<'_, AppState>) -> Result<NotificationDashbo
 }
 
 #[tauri::command]
-fn start_storage_scan(root: String, state: State<'_, AppState>) -> Result<StorageStatus, String> {
+fn start_storage_scan(
+    root: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<StorageStatus, String> {
+    if let Some(service) = app.try_state::<CleanupService>() {
+        service.invalidate_preview();
+    }
     let mut slot = state.lock_storage();
     if slot.as_ref().is_some_and(StorageScanHandle::is_running) {
         return Err("a storage scan is already running".into());
@@ -339,6 +349,55 @@ fn export_storage_plan(
 #[tauri::command]
 fn validate_storage_plan(json: String) -> PlanValidation {
     validate_storage_plan_json(&json, now_ms())
+}
+
+#[tauri::command]
+async fn preview_storage_cleanup(
+    paths: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CleanupPreview, String> {
+    let (root, result) = latest_terminal_scan(state.inner())?;
+    let service = app.state::<CleanupService>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.preview(&root, &result, paths, now_ms()))
+        .await
+        .map_err(|error| format!("the cleanup preview worker failed: {error}"))?
+}
+
+#[tauri::command]
+fn execute_storage_cleanup(
+    preview_id: String,
+    confirmed: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CleanupDashboard, String> {
+    let (_, result) = latest_terminal_scan(state.inner())?;
+    let service = app.state::<CleanupService>().inner().clone();
+    service.execute(&preview_id, confirmed, &result, now_ms())
+}
+
+#[tauri::command]
+fn storage_cleanup_status(app: AppHandle) -> CleanupDashboard {
+    app.state::<CleanupService>().status()
+}
+
+#[tauri::command]
+fn cancel_storage_cleanup(app: AppHandle) -> CleanupDashboard {
+    app.state::<CleanupService>().cancel()
+}
+
+#[tauri::command]
+fn restore_storage_cleanup_target(
+    operation_id: String,
+    path: String,
+    confirmed: bool,
+    app: AppHandle,
+) -> Result<CleanupDashboard, String> {
+    // A restore is one identity-checked handle rename. Keeping it synchronous
+    // means application shutdown cannot race a background restore that the
+    // journal has already marked as in progress.
+    app.state::<CleanupService>()
+        .restore(&operation_id, &path, confirmed, now_ms())
 }
 
 #[tauri::command]
@@ -690,10 +749,16 @@ pub fn run() {
             export_storage_plan,
             validate_storage_plan,
             revalidate_storage_candidates,
+            preview_storage_cleanup,
+            execute_storage_cleanup,
+            storage_cleanup_status,
+            cancel_storage_cleanup,
+            restore_storage_cleanup_target,
             quit_app
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            app.manage(CleanupService::start(&handle));
 
             let (store, opened) = start(default_db_path(), StoreConfig::default());
             mark_startup(&startup_trace, "store_ready", startup_start);
@@ -828,6 +893,13 @@ pub fn run() {
                 {
                     handle.cancel();
                 }
+                // Keep an approved cleanup bounded: closing the dashboard stops
+                // before the next target. An already-running Windows rename is
+                // not claimed to be interruptible; moved targets stay restorable.
+                if let Some(cleanup) = window.app_handle().try_state::<CleanupService>() {
+                    cleanup.invalidate_preview();
+                    cleanup.cancel();
+                }
                 if let Err(error) = window.destroy() {
                     eprintln!("system-doctor: could not destroy dashboard: {error}");
                 }
@@ -866,6 +938,9 @@ pub fn run() {
                 }
                 if let Some(service) = state.lock_notifications().take() {
                     service.shutdown();
+                }
+                if let Some(cleanup) = app_handle.try_state::<CleanupService>() {
+                    cleanup.shutdown();
                 }
                 if let Some(storage) = state.lock_storage().take() {
                     storage.shutdown();

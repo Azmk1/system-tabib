@@ -25,6 +25,7 @@ import type {
   StorageScanResult,
   StorageStatus,
 } from '../lib/types';
+import { CleanupPanel } from './Cleanup';
 import { Panel, Stat } from './Panel';
 
 const RISK: Record<CandidateRisk, { label: string; tone: string }> = {
@@ -99,7 +100,7 @@ export function StorageSection({ defaultRoot }: { defaultRoot: string }) {
         <div className="process-gate__copy">
           <span className="process-gate__eyebrow">Storage Investigator</span>
           <p className="process-gate__summary">
-            On-demand folder scan · read-only · no files changed
+            On-demand folder scan · read-only analysis · cleanup requires separate consent
           </p>
         </div>
         <button
@@ -201,8 +202,10 @@ function StoragePanel({ defaultRoot }: { defaultRoot: string }) {
       }
     >
       <p className="storage__readonly" role="note">
-        Read-only analysis — no files changed. Reparse points, junctions, symlink targets and
-        cloud placeholders are excluded; file contents are never read.
+        Scanning is read-only. Cleanup execution is a separate, explicitly confirmed action below;
+        it moves only verified allowlisted directories to a local quarantine and never permanently
+        deletes. Reparse points, junctions, symlink targets and cloud placeholders are excluded;
+        file contents are never read.
       </p>
 
       <div className="storage__controls">
@@ -876,8 +879,8 @@ function StorageResult({
                             )}
                             <span className="storage__hint">
                               {selected.has(candidate.path)
-                                ? 'Selected for review only; not authorized for deletion.'
-                                : 'Selection does not authorize deletion.'}
+                                ? 'Selected for review only; cleanup needs the separate explicit check.'
+                                : 'Selection does not authorize cleanup.'}
                             </span>
                           </div>
                         </div>
@@ -897,9 +900,9 @@ function StorageResult({
           <span className="storage__count">{selectedPaths.length} selected</span>
         </div>
         <p className="storage__plan-caution">
-          Selection is a review action, not authorization to delete. This build has no Delete,
-          Execute, Clean Now or automatic-remediation control, and the exported plan contains no
-          executable instructions.
+          Selection is a review action, not authorization to delete. Exporting a plan is not
+          authorization either; cleanup requires the separate fresh check below. The exported plan
+          contains no executable instructions.
         </p>
         <div className="storage__plan-totals">
           <Stat
@@ -1056,6 +1059,8 @@ function StorageResult({
           ) : null}
         </details>
       </section>
+
+      <CleanupPanel selectedPaths={selectedPaths} scanRoot={result.root} />
 
       <div className="storage__footer">
         <span>Metadata only · no hashing · no content reads</span>

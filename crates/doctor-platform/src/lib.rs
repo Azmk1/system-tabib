@@ -4,10 +4,15 @@
 //! IOKit and Linux interfaces). It fills the typed contracts from
 //! `doctor-core`; the diagnostic core never depends on it.
 
+mod cleanup;
 mod collector;
 mod processes;
 mod storage;
 
+pub use cleanup::{
+    CleanupFailure, QuarantineMove, available_bytes, inspect_target, planned_quarantine_path,
+    quarantine_target, restore_target, verify_quarantine_target,
+};
 pub use collector::{DISK_REFRESH_INTERVAL, SysCollector, now_ms};
 pub use processes::{PlatformProcessCollector, ProcessTimings};
 pub use storage::{ScanLimits, StorageScanHandle, revalidate_candidate, scan_once};

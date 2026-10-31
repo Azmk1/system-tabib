@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 
 import type {
+  CleanupDashboard,
+  CleanupPreview,
   DashboardState,
   ExportedPlan,
   NotificationDashboard,
@@ -123,4 +125,50 @@ export async function revalidateStorageCandidates(
     throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
   }
   return invoke<RevalidationRecord[]>('revalidate_storage_candidates', { paths });
+}
+
+export async function previewStorageCleanup(paths: string[]): Promise<CleanupPreview> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<CleanupPreview>('preview_storage_cleanup', { paths });
+}
+
+export async function executeStorageCleanup(
+  previewId: string,
+  confirmed: boolean,
+): Promise<CleanupDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<CleanupDashboard>('execute_storage_cleanup', { previewId, confirmed });
+}
+
+export async function fetchCleanupStatus(): Promise<CleanupDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<CleanupDashboard>('storage_cleanup_status');
+}
+
+export async function cancelStorageCleanup(): Promise<CleanupDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<CleanupDashboard>('cancel_storage_cleanup');
+}
+
+export async function restoreStorageCleanupTarget(
+  operationId: string,
+  path: string,
+  confirmed: boolean,
+): Promise<CleanupDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<CleanupDashboard>('restore_storage_cleanup_target', {
+    operationId,
+    path,
+    confirmed,
+  });
 }

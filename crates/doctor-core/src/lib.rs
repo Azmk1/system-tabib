@@ -16,6 +16,7 @@
 //!
 //! No OS API, network, telemetry, AI, SQLite or Tauri is reachable from here.
 
+pub mod cleanup;
 pub mod config;
 pub mod diagnosis;
 pub mod fixtures;

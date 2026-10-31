@@ -518,3 +518,144 @@ export interface ExportedPlan {
   bytes: number;
   generatedAtUnixMs: number;
 }
+
+export type CleanupTargetKind = 'rust_target' | 'node_modules';
+
+export type CleanupBlockReason =
+  | 'ready'
+  | 'not_allowlisted'
+  | 'name_mismatch'
+  | 'protected_path'
+  | 'outside_scan_root'
+  | 'network_volume'
+  | 'reparse_point'
+  | 'parent_reparse_point'
+  | 'missing_marker'
+  | 'insufficient_evidence'
+  | 'incomplete_evidence'
+  | 'missing_identity'
+  | 'identity_changed'
+  | 'missing'
+  | 'inaccessible'
+  | 'not_directory'
+  | 'locked'
+  | 'changed_since_preview'
+  | 'recovery_unavailable'
+  | 'not_checked'
+  | 'duplicate_selection'
+  | 'nested_selection'
+  | 'too_many_targets'
+  | 'scan_mismatch';
+
+export interface CleanupRecoveryInfo {
+  method: string;
+  location: string;
+  automaticPurge: boolean;
+  note: string;
+}
+
+export interface CleanupPreviewTarget {
+  path: string;
+  kind: CleanupTargetKind;
+  identity: FileIdentity;
+  logicalBytes: number;
+  allocatedBytes: number;
+  observedLogicalBytes: number;
+  observedAllocatedBytes: number | null;
+  sizeCheckComplete: boolean;
+  confidence: StorageConfidence;
+  risk: CandidateRisk;
+  evidence: string;
+  impact: string;
+  regeneration: string;
+  limitations: string;
+  hardLinkedFiles: number;
+}
+
+export interface CleanupBlockedTarget {
+  path: string;
+  kind: CleanupTargetKind | null;
+  reason: CleanupBlockReason;
+  note: string;
+}
+
+export interface CleanupPreview {
+  schemaVersion: number;
+  previewId: string;
+  createdAtUnixMs: number;
+  expiresAtUnixMs: number;
+  scanRoot: string;
+  scanFinishedAtUnixMs: number;
+  scanComplete: boolean;
+  targets: CleanupPreviewTarget[];
+  blocked: CleanupBlockedTarget[];
+  estimatedReclaimBytes: number;
+  warnings: string[];
+  limitations: string[];
+  recovery: CleanupRecoveryInfo;
+}
+
+export type CleanupOperationState =
+  | 'running'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+  | 'recovered';
+
+export type CleanupTargetOutcome =
+  | 'pending'
+  | 'moving'
+  | 'moved'
+  | 'failed'
+  | 'verification_failed'
+  | 'not_attempted'
+  | 'restoring'
+  | 'restored'
+  | 'restore_interrupted';
+
+export interface CleanupTargetRecord {
+  path: string;
+  kind: CleanupTargetKind;
+  identity: FileIdentity;
+  allocatedBytes: number;
+  quarantinePath: string | null;
+  outcome: CleanupTargetOutcome;
+  note: string;
+  movedAtUnixMs: number | null;
+  restoredAtUnixMs: number | null;
+}
+
+export interface CleanupOperation {
+  id: string;
+  createdAtUnixMs: number;
+  confirmedAtUnixMs: number | null;
+  finishedAtUnixMs: number | null;
+  state: CleanupOperationState;
+  scanRoot: string;
+  recoveryRoot: string;
+  targets: CleanupTargetRecord[];
+  requestedAllocatedBytes: number;
+  beforeAvailableBytes: number | null;
+  afterAvailableBytes: number | null;
+  note: string | null;
+}
+
+export interface CleanupProgress {
+  operationId: string;
+  state: CleanupOperationState;
+  startedAtUnixMs: number;
+  currentPath: string | null;
+  completedTargets: number;
+  totalTargets: number;
+  cancelRequested: boolean;
+}
+
+export interface CleanupDashboard {
+  available: boolean;
+  detail: string | null;
+  active: CleanupProgress | null;
+  operations: CleanupOperation[];
+  recoveryRoot: string;
+}

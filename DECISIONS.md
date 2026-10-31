@@ -1093,3 +1093,48 @@ automatically; calculating one total as “safe to delete”.
 validated without trusting its contents, and stays visibly uncertain where the
 filesystem is uncertain. It is still not a deletion contract: Phase 2C must
 revalidate identity, path and policy again before any future action.
+
+---
+
+## ADR-048 — Phase 2C uses a verified same-volume quarantine, never the Recycle Bin or delete API
+
+**Context.** The first cleanup action must be reversible on Windows without
+administration. The Recycle Bin is familiar, but its behavior depends on the
+volume, filesystem, size, shell configuration and item type; `IFileOperation` is
+COM and shell-dependent, and a "successful" call does not establish that the
+item is individually recoverable. The alternative is permanent deletion, which
+this project does not permit. Cleanup also has to survive a crash between
+validation and the move and remain explainable afterwards.
+
+**Decision.** Phase 2C moves only two corroborated directory kinds
+(`rust_target` and `node_modules`) into an app-owned quarantine on the same
+volume. The candidate is opened with `DELETE` access, no delete sharing and
+reparse-point/no-recall flags; its volume serial and file ID are checked, and
+the **handle** is renamed with `SetFileInformationByHandle(FileRenameInfo)`
+into `quarantine/<operation-id>/<index>-<name>`. The quarantine entry is
+identity-verified after the move. There is no permanent-delete fallback, no
+forced delete of locked files, no overwrite and no elevation. Restore is the
+reverse verified handle rename and refuses an existing original path. The
+journal is written atomically before the move and after every outcome; a
+damaged journal blocks cleanup, and startup resolves an interrupted move only
+after verifying the quarantine identity. The executor is one operation at a
+time, cancels before the next target, and never starts from a scan completion,
+startup event, notification or exported plan.
+
+**Rejected:** Recycle Bin/`IFileOperation` as the v1 mechanism (recovery
+semantics vary and cannot be verified per item with the same strength);
+permanent deletion with a confirmation dialog; a quarantine that lives on
+another volume (copying would consume space twice and lose identity); automatic
+purging or a quarantine-emptying button (that is permanent deletion under
+another name); a generic path-based recursive remover; retrying a failed move
+automatically.
+
+**Consequences.** A moved directory is recoverable while its quarantine entry
+exists, and every refusal is a visible block reason rather than a silent skip.
+Moving does not reclaim space until the quarantine is emptied, and Phase 2C has
+no purge action, so this milestone proves safe capture and recovery rather than
+actual storage reclamation. A future purge requires a new, separately reviewed
+action and must not reuse this preview as authorization. The journal and
+quarantine are bounded by the operation limit rather than by disk size; a
+quarantine that grows without a future purge is an explicit limitation, not a
+hidden cleanup success.

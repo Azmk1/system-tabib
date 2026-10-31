@@ -48,7 +48,7 @@ cleaner, a tweaker, or endpoint protection.
 | Class | Meaning | Examples | Consent | Rollback |
 |---|---|---|---|---|
 | `read_only` | Observes; no state change | read counters, enumerate startup entries | none | n/a |
-| `reversible` | Changes state, with a tested undo | disable a user startup entry; stop a user service | per action, dry run | required |
+| `reversible` | Changes state, with a tested undo | move a verified dev artifact to quarantine; disable a user startup entry | per action, dry run | required |
 | `irreversible` | Cannot be restored exactly | delete files, uninstall software | per action, typed confirmation, export of affected data | none — must be declared |
 
 No `irreversible` action exists in Phases 0–3. Introducing one requires a design
@@ -150,8 +150,10 @@ Even though Phase 3 has no file deletion, the rules are fixed now:
 4. Skip files open by another process; skip anything with an executable
    extension; skip anything inside a known application directory.
 5. Preview reports the exact count and total bytes; execution is capped by both.
-6. Recycle Bin first where the platform supports it; permanent deletion requires
-   a separate, explicit "irreversible" consent.
+6. The chosen recovery mechanism must be verified per target. Phase 2C uses the
+   app-owned same-volume quarantine in §6.2; a future temp-file action would need
+   its own verified recovery story. Permanent deletion requires a separate,
+   explicit "irreversible" consent.
 7. Never delete the allowlist root itself; never follow a path out of it.
 
 A path that fails any check is skipped and counted, never "best effort deleted".
@@ -191,9 +193,61 @@ quarantine or uninstall path, and it never asks for elevation.
     app's own local data directory; it makes no change to the scanned tree or
     any user file.
 
+### 6.2 Reversible cleanup execution (Phase 2C)
+
+Phase 2C has exactly one action: **move an allowlisted development artifact into
+an app-owned same-volume quarantine**. It is a reversible move, not deletion.
+
+1. **Allowlist.** Only `rust_target` and `node_modules` candidates. A candidate
+   must already have non-low-confidence `LikelyRegenerable` classification, no
+   manual-review flag, complete subtree/hard-link evidence, a captured identity
+   and a sibling regular `Cargo.toml` or `package.json`. A matching folder name
+   is never enough.
+2. **Protected locations.** AppData, Documents, Downloads, Windows, Program
+   Files, `$Recycle.Bin`, System Volume Information, Git metadata, network
+   volumes and the other protected shell locations are refused even if they
+   contain a matching marker. The scan root and canonical target must remain
+   inside the selected root.
+3. **Fresh consent.** Selection is not authorization. A preview is issued only
+   in memory, expires after 120 s, is bound to the current scan and is consumed
+   by one execution request with `confirmed = true`. An exported review plan
+   cannot authorize execution, and there is no remembered grant for cleanup.
+4. **Re-check per target.** Immediately before each move, the executor re-reads
+   identity, size class, marker, reparse state, delete access, lock state and
+   same-volume recovery support. A changed candidate stops the operation; later
+   targets are `not_attempted`, never started.
+5. **Identity-bound move.** The candidate is opened with delete access, no
+   delete sharing, `FILE_FLAG_OPEN_REPARSE_POINT` and no-recall; the volume
+   serial and file ID must match the scan; the handle is renamed into the
+   quarantine. Replacing the path after validation cannot redirect it.
+6. **Verified recovery.** The destination is on the same volume, must not already
+   exist, and is identity-verified after the move. Restore is a separate
+   confirmed request, accepts only a `moved` target, verifies the quarantine
+   identity and refuses an existing original path. Nothing overwrites, and no
+   process is terminated to force a move.
+7. **No fallback.** If recovery support, identity or delete access cannot be
+   established, the target is refused. There is no permanent-delete fallback, no
+   forced deletion and no elevation.
+8. **Audit first.** The journal is written before a move starts and after every
+   outcome through a same-directory temporary file, flush, `sync_all` and atomic
+   rename. A damaged journal blocks cleanup instead of resetting history. A
+   crash-left `moving` entry is resolved only after quarantine identity
+   verification; otherwise the uncertain state is recorded and surfaced.
+9. **Bounded.** One operation at a time on a named worker, at most 32 targets and
+   120 s preview lifetime. Cancellation stops before the next target; an
+   already-running Windows rename is not claimed to be interruptible. The app is
+   unelevated and adds no service or background cleanup.
+10. **Honest language.** The UI says "moved to quarantine", never "deleted",
+    and states that space is not reclaimed until the quarantine is emptied. v1
+    has no purge, empty or permanent-delete control.
+
 ---
 
-## 7. First remediation (Phase 3): app-owned notification snooze
+## 7. App-owned setting: notification snooze
+
+Implemented with the Phase 1 notification work and retained here as the model for
+a write path that cannot damage the machine. Phase 2C's filesystem move is a
+separate allowlist and consent path (§6.2), not an extension of this setting.
 
 **Action id:** `settings.snooze_notifications` (v1)
 **Risk:** reversible. **Elevation:** none. **Scope:** this application's settings.

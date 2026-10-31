@@ -476,7 +476,7 @@ fn scan_windows(
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
@@ -509,11 +509,11 @@ mod win {
         }
     }
 
-    pub fn wide_no_prefix(path: &Path) -> Vec<u16> {
+    pub(crate) fn wide_no_prefix(path: &Path) -> Vec<u16> {
         path.as_os_str().encode_wide().chain(Some(0)).collect()
     }
 
-    fn wide_path(path: &Path) -> Vec<u16> {
+    pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
         let mut out = Vec::with_capacity(wide.len() + 8);
         if !(wide.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16])) {
@@ -571,7 +571,7 @@ mod win {
         ))
     }
 
-    pub fn capacity(path: &Path) -> Option<super::VolumeCapacity> {
+    pub(crate) fn capacity(path: &Path) -> Option<super::VolumeCapacity> {
         let wide = wide_path(path);
         let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
         let ok =
@@ -613,12 +613,12 @@ mod win {
         (file_id != 0).then(|| super::FileIdentity::from_u64(info.dwVolumeSerialNumber, file_id))
     }
 
-    pub fn is_remote_volume(path: &Path) -> bool {
+    pub(crate) fn is_remote_volume(path: &Path) -> bool {
         let wide = wide_path(&volume_root(path));
         unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
     }
 
-    pub fn volume_root(path: &Path) -> PathBuf {
+    pub(crate) fn volume_root(path: &Path) -> PathBuf {
         let wide = wide_no_prefix(path);
         let mut buffer = vec![0u16; 261];
         let ok =

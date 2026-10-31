@@ -206,6 +206,13 @@ Delivered:
   bounded revalidation; local atomic export and untrusted-plan validation. The
   dashboard has filters, selection, exclusions, revalidation and export, and no
   execution control. See `PROGRESS.md` for the current before/after run.
+- ☑ **Safe cleanup execution v1 (Phase 2C, 2026-10-30):** fresh in-memory preview,
+  one-shot consent, per-target identity/marker/reparse/delete-access/recovery
+  revalidation, handle-based same-volume quarantine move, atomic local audit
+  journal, startup reconciliation, bounded worker cancellation and confirmed
+  restore. Only Rust `target` and Node.js `node_modules` are allowlisted; there is
+  no permanent deletion, purge, elevation or automatic cleanup. Controlled fixture
+  evidence is in `PROGRESS.md` §3.10. Quarantine purge is deliberately deferred.
 
 Scope (remaining):
 

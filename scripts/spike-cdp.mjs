@@ -24,6 +24,8 @@ const action = arg('--action', 'status');
 const root = arg('--root', '');
 const count = Number(arg('--count', '3'));
 const planPath = arg('--plan', '');
+const operationId = arg('--operation', '');
+const cleanupPath = arg('--path', '');
 
 const STORAGE_SECTION = `document.querySelector('section[aria-label="Storage investigation"]')`;
 const STORAGE_OPEN = `(() => {
@@ -219,12 +221,149 @@ const EXPRESSIONS = {
       files: Array.from(panel.querySelectorAll('section[aria-label="Largest files"] .storage__file')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
       candidates: Array.from(panel.querySelectorAll('.storage__candidate')).map((entry) => (entry.querySelector('summary')?.innerText ?? '').replace(/\\s+/g, ' ').trim()),
       candidateCount: panel.querySelectorAll('.storage__candidate').length,
+      selectedCount: panel.querySelectorAll('.storage__select:checked').length,
       filters: Array.from(panel.querySelectorAll('.storage__filter')).map((entry) => (entry.innerText ?? '').replace(/\\s+/g, ' ').trim()),
       plan: text('.storage__plan'),
       footer: text('.storage__footer'),
       panelHeight: Math.round(panel.getBoundingClientRect().height)
     };
   })())`,
+  cleanupPrepare: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__button')).find((entry) =>
+      (entry.textContent ?? '').includes('Check selected for cleanup'),
+    );
+    if (!button) return 'missing';
+    if (button.disabled) return 'disabled';
+    button.scrollIntoView({ block: 'center', behavior: 'instant' });
+    button.click();
+    return 'clicked';
+  })()`,
+  cleanupConsent: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const box = panel.querySelector('.storage__cleanup-preview .storage__consent input[type="checkbox"]');
+    if (!box) return 'missing';
+    if (!box.checked) box.click();
+    return box.checked ? 'checked' : 'unchecked';
+  })()`,
+  cleanupExecute: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__cleanup-preview .storage__button')).find((entry) =>
+      (entry.textContent ?? '').includes('to quarantine'),
+    );
+    if (!button) return 'missing';
+    if (button.disabled) return 'disabled';
+    button.click();
+    return 'clicked';
+  })()`,
+  cleanupCancel: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__button')).find((entry) =>
+      (entry.textContent ?? '').includes('Stop cleanup'),
+    );
+    if (!button) return 'not-running';
+    if (button.disabled) return 'disabled';
+    button.click();
+    return 'clicked';
+  })()`,
+  cleanupNewestRestorable: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const operation = panel.querySelector('.storage__operation');
+    if (!operation) return 'missing';
+    operation.open = true;
+    return String(Array.from(operation.querySelectorAll('button')).filter((entry) =>
+      (entry.textContent ?? '').includes('Restore'),
+    ).length);
+  })()`,
+  cleanupRestorePrompt: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const operations = Array.from(panel.querySelectorAll('.storage__operation'));
+    if (operations.length === 0) return 'missing';
+    // Operations render newest first. Pick the newest operation that still has
+    // a restorable target rather than an older journal entry with leftovers.
+    for (let index = 0; index < operations.length; index += 1) {
+      operations[index].open = true;
+      const button = Array.from(operations[index].querySelectorAll('button')).find((entry) =>
+        (entry.textContent ?? '').includes('Restore'),
+      );
+      if (button) {
+        button.click();
+        return 'clicked';
+      }
+    }
+    return 'missing';
+  })()`,
+  cleanupRestoreConfirm: `(() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return 'not-open';
+    const button = Array.from(panel.querySelectorAll('.storage__consent--restore .storage__button')).find((entry) =>
+      (entry.textContent ?? '').includes('Confirm restore'),
+    );
+    if (!button) return 'missing';
+    button.click();
+    return 'clicked';
+  })()`,
+  cleanupState: `JSON.stringify((() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return { mounted: false };
+    const text = (selector) => (panel.querySelector(selector)?.innerText ?? '').replace(/\\s+/g, ' ').trim();
+    const preview = panel.querySelector('.storage__cleanup-preview');
+    const consent = preview?.querySelector('.storage__consent input[type="checkbox"]');
+    const execute = preview
+      ? Array.from(preview.querySelectorAll('.storage__button')).find((entry) =>
+          (entry.textContent ?? '').includes('to quarantine'),
+        )
+      : null;
+    return {
+      mounted: true,
+      available: !text('.storage__cleanup > .notify__error').includes('Cleanup is unavailable'),
+      preview: !!preview,
+      targetCount: preview ? preview.querySelectorAll('.storage__cleanup-targets > li').length : 0,
+      selectCount: panel.querySelectorAll('.storage__select').length,
+      inputClasses: Array.from(panel.querySelectorAll('input')).map((entry) => entry.className),
+      targets: preview
+        ? Array.from(preview.querySelectorAll('.storage__cleanup-targets summary')).map((entry) =>
+            (entry.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+          )
+        : [],
+      blocked: preview
+        ? Array.from(preview.querySelectorAll('.storage__blocked li')).map((entry) =>
+            (entry.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+          )
+        : [],
+      warnings: preview
+        ? Array.from(preview.querySelectorAll('.storage__issues li')).map((entry) =>
+            (entry.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+          )
+        : [],
+      consent: !!consent?.checked,
+      executeDisabled: execute ? !!execute.disabled : true,
+      active: text('.storage__cleanup-progress'),
+      operations: Array.from(panel.querySelectorAll('.storage__operation')).map((entry) => ({
+        summary: (entry.querySelector('summary')?.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+        targets: Array.from(entry.querySelectorAll('.storage__operation-target')).map((target) =>
+          (target.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+        ),
+        notes: Array.from(entry.querySelectorAll('.storage__operation-body > .storage__hint')).map((note) =>
+          (note.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+        ),
+      })),
+      error: text('.notify__error'),
+    };
+  })())`,
+  cleanupRaw: `window.__TAURI_INTERNALS__.invoke('storage_cleanup_status').then((state) => JSON.stringify(state))`,
+  cleanupOperationHtml: `JSON.stringify(Array.from(document.querySelectorAll('.storage__operation')).map((entry) => ({
+    open: entry.open,
+    buttons: Array.from(entry.querySelectorAll('button')).map((button) => (button.textContent ?? '').trim()),
+    html: entry.innerHTML.slice(0, 6000)
+  })))`,
+  cleanupRestoreRaw: `window.__TAURI_INTERNALS__.invoke('restore_storage_cleanup_target', { operationId: ${JSON.stringify(operationId)}, path: ${JSON.stringify(cleanupPath)}, confirmed: true }).then((value) => JSON.stringify(value))`,
   status: `JSON.stringify({
     url: location.href,
     title: document.title,
@@ -267,6 +406,9 @@ async function main() {
   });
 
   let expression = EXPRESSIONS[action];
+  if (action === 'cleanupRestoreRaw' && (!operationId || !cleanupPath)) {
+    throw new Error('cleanupRestoreRaw requires --operation and --path');
+  }
   if (action === 'validatePlanFile') {
     if (!planPath) throw new Error('validatePlanFile requires --plan');
     const json = fs.readFileSync(planPath, 'utf8');

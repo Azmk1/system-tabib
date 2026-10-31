@@ -1,5 +1,138 @@
 # Progress
 
+## Phase 2C — Safe cleanup execution v1 (implemented 2026-10-30; awaiting review)
+
+Phase 2C adds one write action, deliberately narrower than the Phase 3 remediation
+catalogue: **move an allowlisted, identity-verified development artifact into an
+app-owned same-volume quarantine**. It does not delete, overwrite, force, elevate,
+prune or run in the background. Selection in the review list is not authorization;
+a fresh in-memory preview and a per-request confirmation are required. See
+`ARCHITECTURE.md` §8.3 and `SAFETY.md` §6.2.
+
+### Execution path
+
+1. The user selects candidates from the current terminal scan and requests a fresh
+   cleanup check.
+2. `doctor-core::cleanup` accepts only `rust_target` and `node_modules` candidates
+   that are `LikelyRegenerable`, non-low confidence, not manual-review, complete
+   in subtree/link evidence, carry an identity, and have a sibling regular
+   `Cargo.toml` or `package.json`. The platform adapter re-observes each target:
+   existence, directory type, delete access/lock state, reparse state on the
+   candidate and ancestors, canonical containment, remote volume, marker state and
+   same-volume recovery support. Protected/personal locations are refused.
+3. A preview is issued in memory with a 120 s expiry, blocked reasons and bounded
+   size observations. It is never persisted and cannot be authored by an exported
+   plan.
+4. Execution requires the same preview id and `confirmed = true`. Immediately
+   before each target it repeats inspection and policy evaluation. The candidate
+   is opened with delete access but no delete sharing, its volume serial/file ID
+   is checked, and the **handle** is renamed into
+   `quarantine/<operation-id>/<index>-<name>` with `SetFileInformationByHandle`.
+   The quarantine entry is identity-verified; existing destinations are refused.
+5. One named worker runs at most one operation. It checks cancellation before each
+   target, stops on the first failure, marks later targets `not_attempted`, and
+   leaves earlier verified moves recoverable. The UI polls only while active;
+   closing the dashboard invalidates the preview and requests cancellation before
+   the next target.
+6. The local schema-v1 journal is written before a move and after every outcome via
+   a same-directory temp file, flush, `sync_all` and rename. A damaged journal
+   blocks cleanup; startup resolves `moving` entries only after quarantine
+   identity verification.
+7. Restore is a separate confirmed request for a `moved` target; it verifies the
+   quarantine identity and refuses to overwrite an existing original path.
+
+### Controlled fixture acceptance
+
+The release binary was driven through the shipped dashboard via WebView2 DevTools
+(`scripts/measure-cleanup.ps1`, `artifacts/cleanup-acceptance.json`):
+
+- Disposable fixture: 1,403 files / 13 directories in 0.14 s, four candidates.
+- Preview: 0.39 s; three eligible targets, one same-named `personal\target`
+  blocked as `insufficient evidence`. Execute stayed disabled until the consent
+  checkbox, and enabled only afterwards.
+- Execution: 0.40 s; all three targets moved, with identity recorded and
+  quarantine entries verified. `sourceRemovedAfterMove = true`,
+  `quarantinePresentAfterMove = true`.
+- Restore: three separate UI confirmations restored every target; operation state
+  became `recovered`, `sourcesExistAfterRestore = true` and
+  `quarantineEmptyAfterRestore = true`. The UI rendered the operation as restored,
+  with no error.
+- No real project, download, personal folder or system directory was used.
+
+Automated cleanup coverage is 31 tests (13 core policy, 9 platform, 9 shell):
+allowlist/marker/evidence gates, protected paths, nested/duplicate selection,
+preview mismatch and missing consent, valid batch moves, a changed second target
+becoming `partial`, cancellation before the worker starts, crash during/before a
+move reconciled by quarantine identity, corrupt-journal refusal, junction and
+locked-directory handling, missing recovery, restore collision, identity mismatch,
+restore round-trip, malformed/stale plans, nested reclaim deduplication and
+hard-link uncertainty. Process termination is simulated through persisted
+`moving` journal records; no test kills the application mid-move.
+
+### Regression results
+
+- `cargo test --workspace`: **201 passed, 0 failed** (including 31 cleanup tests).
+- `cargo fmt --all -- --check`: clean. `cargo clippy --workspace --all-targets --
+  -D warnings`: clean.
+- `npm run build` (typecheck + Vite production): clean; 294.51 kB JS / 37.58 kB CSS.
+- Canonical `npm run build:release` (final): clean. Binary 5,357,568 B, SHA-256
+  `ecbb2388ad05ef9878bc36b2f08c3336f11929fdaa754490e18c5b310c59a62e`.
+- 20-cycle lifecycle, final build, two runs (`artifacts/p2c-lifecycle-final.json`,
+  `...final2.json`): both 20/20 passed with no failures. Run 1: 19 measured closes
+  median 391 ms / p95 **1,210 ms** / max 1,210 ms (one outlier); reopens median 434
+  ms / p95 635 ms; Quit 517 ms. Run 2: closes median 394 ms / p95 539 ms / max
+  539 ms; reopens median 435 ms / p95 629 ms; Quit 539 ms. Both runs kept sampling
+  and process sampling after close, exited 0 and left zero WebView2 children. The
+  1,210 ms close is retained as an outlier rather than averaged away; it did not
+  recur in the second run.
+- Native tray, final build (`artifacts/p2c-tray-final.json`): passed; menu showed
+  Open Dashboard and Quit System Doctor, reopen 245 ms, ready 537 ms, Quit 232 ms,
+  exit code 0, zero WebView2 children.
+- Ten-minute closed-dashboard budget, final build (`artifacts/p2c-idle-budget.json`):
+  **605 s uninterrupted**, **0.351 % of one core / 0.029 % of total**, **12.04 MB
+  private p95 / 12.93 MB max**, **34.74 MB working-set p95**, zero WebView2
+  processes, 5304 rows, 0 dropped rows, 124 process passes (last 10.4 ms / peak
+  27.2 ms), 620 notification evaluations (last 1 µs / peak 9 µs, 0 queue drops),
+  and 978,935 bytes of logical process writes. Budget passed.
+
+### Execution cost and limitations
+
+The final fixture dashboard run (host plus six WebView2 processes) measured 0.469
+CPU-seconds across preview, execution and restore, with execution itself 0.40 s.
+Tree-private memory was 252.02 MB before and 482.22 MB after, peak working set
+712.76 MB. A preceding run of the same code measured 0.407 CPU-seconds and a
+568.15 MB private peak, so the open-dashboard figure varies substantially between
+runs. This is an on-demand figure, not the idle budget. The peak is **higher than
+the Phase 2B scan-time 283.34 MB max** and is recorded as an unresolved
+foreground-memory outlier; it was not investigated or tuned in this increment, and
+no claim is made that the cleanup path is the cause.
+
+Known limits:
+
+- Moving to quarantine does not reclaim disk space in v1. There is no purge, empty
+  or permanent-delete control, so the quarantine can only be emptied by a future
+  separately reviewed action (or manually outside the app).
+- Cancellation is deterministic before the next target, not during an in-flight
+  Windows rename; no test interrupts a rename mid-call.
+- Crash tests reconstruct journal state rather than killing a live process during
+  a move. The reconciliation path is deterministic but not an OS-level kill test.
+- Cleanup is exercised only on disposable fixtures. No real repository, user
+  download, cloud placeholder, network share or protected system folder is ever
+  targeted; those paths are asserted to be refused by policy/platform tests.
+- The 568 MB open-dashboard peak is unexplained and above the Phase 2B scan-time
+  maximum; treat foreground memory as a known measurement gap.
+- Hosted CI, physical sleep/resume, Windows logoff, production toast visual
+  confirmation and the earlier process-collector/WebView2 teardown outliers remain
+  open exactly as recorded in §3.9; this increment does not claim them fixed.
+
+Recommended next bounded milestone (2D, not implemented): a **quarantine inventory
+and purge contract** — show every captured item with age, size, original path and
+identity; require a fresh, separately reviewed irreversible-action consent to
+empty selected entries; never reuse the cleanup preview as authorization. Until
+that exists, 2C proves safe capture and recovery, not storage reclamation.
+
+---
+
 ## Phase 2B — Scalable storage scan and cleanup planning (implemented 2026-10-30; awaiting review)
 
 Phase 2B keeps the Phase 2A safety contract and adds scale plus a reviewable

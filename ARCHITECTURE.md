@@ -706,7 +706,8 @@ and is never reconciled to volume-used bytes as if it were a full inventory.
 Classification uses names plus project markers or environment files (for
 example `package.json`, `Cargo.toml`, `pyvenv.cfg`), never names alone; Docker
 data is labelled protected, and archives/installers are "needs review", never
-safe to delete. No deletion, move, prune or elevation path exists.
+safe to delete. Phase 2A/2B has no deletion, move, prune or elevation path;
+Phase 2C adds only the separate allowlisted quarantine move described in §8.3.
 
 ### 8.2 Cleanup plans (Phase 2B)
 
@@ -723,17 +724,73 @@ the app-local `plans/` directory using a same-directory temporary file, flush,
 candidates and 45 s per request; a directory is re-walked with a 500,000-entry /
 5 s budget, and a file candidate is checked by metadata only. The dashboard can
 filter, select, exclude, preview, revalidate, validate imported JSON and export;
-it has no Delete, Execute, Clean Now or automatic-remediation control.
-
-Real-machine Phase 2B result: the warm release app scan of `C:\` finished in
+it has no Delete, Execute, Clean Now or automatic-remediation control.Real-machine Phase 2B result: the warm release app scan of `C:\` finished in
 **398.4 s** (2,664,079 files / 1,479,494 folders), with no entry, link or
-duration cap and an explicitly partial 590 unreadable folders; tree-private
-memory was 262.29 MB p95 / 283.34 MB max and CPU 54.29% of one core. The Phase 2A
-baseline was a 27.16 s `C:\Windows` scan (220,731 files / 203,366 folders,
+ duration cap and an explicitly partial 590 unreadable folders; tree-private
+ memory was 262.29 MB p95 / 283.34 MB max and CPU 54.29% of one core. The Phase 2A
+ baseline was a 27.16 s `C:\Windows` scan (220,731 files / 203,366 folders,
 64,263 hard links deduplicated, 51 unreadable folders) and a whole-volume `C:\`
 scan that hit the 4 M-entry cap after 466.6 s at 317.3 MB private max. A cold 2B
 example took 613.9 s, so the before/after comparison is cache-sensitive and is
 reported rather than averaged. Full evidence: `docs/PROGRESS.md` top section.
+
+### 8.3 Reversible cleanup execution (Phase 2C)
+
+Phase 2C adds exactly one filesystem action: moving an allowlisted, evidence-
+corroborated development artifact into an app-owned same-volume quarantine. It
+is not a deletion path, a generic recursive remover, or a background job.
+
+`doctor-core::cleanup` owns every policy decision. Only `rust_target` and
+`node_modules` candidates are eligible. The candidate must have passed the
+scanner's `LikelyRegenerable` classification with non-low confidence, must not
+require manual review, must have complete subtree and hard-link evidence, must
+have a captured file identity, and must have a sibling regular `Cargo.toml` or
+`package.json` marker. The folder name alone never authorizes anything. The
+platform adapter additionally observes existence, directory type, delete
+access, reparse state on the candidate and every ancestor, the scan-root
+containment after canonicalisation, remote-volume state, the marker's own
+regular/reparse state, and same-volume recovery support. AppData, Documents,
+Downloads, Windows, Program Files, Git metadata and the other protected shell
+locations are rejected even when a matching marker exists.
+
+A preview is short-lived and in-memory only: a fresh ID, a 120 s lifetime, the
+selected candidates and their re-observations. It cannot be exported, imported
+or redeemed after another preview; an exported review plan has no code path
+into the executor. Execution additionally requires `confirmed = true` in the
+same request. Immediately before **each** target, the worker re-runs
+`inspect_target` and `evaluate_cleanup_target`; identity, size class, marker,
+reparse state, lock state and recovery support are checked again. The candidate
+is opened with `DELETE` access, `FILE_SHARE_READ | FILE_SHARE_WRITE` (no delete
+sharing), `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_FLAG_OPEN_NO_RECALL`; its
+volume serial and file ID must match the scan. The **handle** is renamed with
+`SetFileInformationByHandle(FileRenameInfo)`, so replacing the path after
+validation cannot redirect the move. The quarantine destination is
+`quarantine/<operation-id>/<index>-<name>` under app-local state, is created on
+the same volume, must not already exist, and is verified by identity after the
+move. There is no overwrite, no forced delete, no elevation and no process
+termination.
+
+One operation runs at a time on a named worker thread. Cancellation is an atomic
+flag checked before each target; already-running Windows filesystem work is not
+claimed to be interruptible. The operation stops at the first failed preflight
+or move, marks later targets `not_attempted`, and keeps earlier verified moves
+recoverable. The dashboard polls the bounded snapshot only while an operation is
+active. Closing the dashboard invalidates the in-memory preview and requests
+cancellation before the next target; Quit joins the worker before the store
+closes. Restore is a separate confirmed request: it accepts only a `moved` target, re-verifies the quarantine
+handle identity, refuses an existing original path, and performs the reverse
+handle rename. Restoring one target does not overwrite anything.
+
+The audit journal is local `cleanup-journal.json` (schema v1, 50 operations and
+2 MiB limits). It is written before a move starts and after every outcome via a
+same-directory temporary file, flush, `sync_all` and rename; the previous file
+survives a failed replacement. A damaged or unreadable journal blocks cleanup
+instead of silently resetting it. On startup, a target left `moving` is resolved
+only if the quarantine entry can be identity-verified; otherwise the original
+path or the absence of both is recorded explicitly. The UI calls the result
+"moved to quarantine", never "deleted", and the preview states that space is
+not reclaimed until the quarantine is emptied; v1 has no purge or permanent-
+delete control.
 
 ---
 
@@ -813,12 +870,17 @@ Hard invariants:
   shortcut. It revokes all grants, cancels queued plans, disables automation
   persistently, and runs rollback for the last action if it has one.
 
-First write action (Phase 3), as revised by the review, is an
-**application-owned setting**: `settings.snooze_notifications` — pause critical
-notifications for a bounded duration, with a preview, one-shot consent, read-back
-verification and an immediate undo. It changes no OS state, requires no
-elevation, and exists solely to prove plan → preview → consent → execute → verify
-→ audit → rollback end to end.
+The first app-owned setting remains **notification snooze** — pause critical
+notifications for a bounded duration, with local persistence, one-shot consent
+and an immediate resume. It changes no OS state and requires no elevation.
+
+Phase 2C adds a second, deliberately separate write path: the reversible
+quarantine move in §8.3. It is not the Phase 3 remediation catalogue and does not
+use `doctor-elevate`. Its action allowlist is two directory kinds, its consent is
+a fresh in-memory preview plus a per-request confirmation, and its only
+filesystem operation is a verified same-volume handle rename. The generic
+planner/executor pipeline above remains the target for Phase 3 actions; the
+cleanup executor is intentionally smaller and fails closed.
 
 Startup-entry management moves to a later, separately reviewed action with its own
 safeguards (see ROADMAP Phase 3 and SAFETY.md §7).

@@ -7,7 +7,7 @@ No accounts. No cloud. No telemetry. No AI. No network code.
 
 ## Status
 
-**Phase 0 — approved with revisions. Phase 1 — implemented with recorded acceptance gaps. Phase 2A Storage Investigator v1 — complete. Phase 2B scalable scan and cleanup planning — implemented, awaiting review.**
+**Phase 0 — approved with revisions. Phase 1 — implemented with recorded acceptance gaps. Phase 2A Storage Investigator v1 — complete. Phase 2B scalable scan and cleanup planning — complete. Phase 2C safe cleanup execution v1 — implemented, awaiting review.**
 The design covers the tray-resident monitor, 24-hour local history,
 evidence-based diagnosis, security posture, and a consent-gated remediation
 pipeline. See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SAFETY.md`](SAFETY.md),
@@ -21,8 +21,11 @@ dashboard destroys its WebView2 processes and keeps sampling; Quit stops it and
 flushes the store. The typed schema keeps **86,400 raw 1 Hz samples in 19.22
 MiB/day**, inside the 25 MiB target. Process data is memory-only and does not
 consume that budget. Critical-only notifications are implemented with an
-explicit policy and decision log. Security checks and remediation remain absent.
-`docs/PROGRESS.md` §2–3 tracks the evidence.
+explicit policy and decision log. Phase 2C can move only corroborated Rust
+`target` and Node.js `node_modules` directories into an app-owned quarantine after
+a fresh preview and one-shot consent; it never deletes or purges them. Security
+checks and general remediation remain absent. `docs/PROGRESS.md` §2–3 tracks the
+evidence.
 
 ## What works today
 
@@ -55,7 +58,15 @@ explicit policy and decision log. Security checks and remediation remain absent.
   development-artifact candidates with confidence, impact and limitations. It can
   filter, select and exclude candidates, revalidate them, and export a versioned
   review plan to a local JSON file. The plan is validated and never treated as
-  authorization; no Delete, Execute, Clean Now or automatic cleanup exists.
+  authorization.
+- **Reversible cleanup execution (Phase 2C):** after a fresh preview and explicit
+  consent, only corroborated Rust `target` and Node.js `node_modules`
+  directories can be moved by handle to a same-volume app quarantine. Identity,
+  marker, reparse state, delete access and recovery support are re-checked per
+  target; one operation runs at a time; the audit journal is written atomically;
+  every moved target can be restored while its quarantine entry exists. There is
+  no Delete, permanent deletion, purge, elevation or automatic cleanup, and moved
+  space is not reclaimed until a future separately reviewed purge action.
 - **Critical notifications:** Rust-enforced critical/high-confidence/evidence
   gate, 30-minute per-rule cooldown, five-per-hour global limit, active-finding
   dedupe, local snooze, and a bounded "Why wasn't I notified?" decision log.
@@ -63,10 +74,10 @@ explicit policy and decision log. Security checks and remediation remain absent.
   sound, and records "submitted to Windows" rather than claiming it was seen.
   A permission or delivery failure is visible instead of silently dropping.
 - Measured background cost with persistence, process sampling and notification
-  evaluation: **0.441 % of one core, 12.08 MB private p95**, zero WebView2
-  processes, **620 policy evaluations at 1 µs last / 23 µs peak, 0 queue drops**.
-  A 120-pass release probe with process churn measured the process pass at
-  **18.1 ms p95 / 27.4 ms max**. Foreground tree memory is **200.8 MB p95** with
+  evaluation (final Phase 2C build, 605 s closed dashboard): **0.351 % of one
+  core, 12.04 MB private p95**, zero WebView2 processes, **620 policy evaluations
+  at 1 µs last / 9 µs peak, 0 queue drops**, and 124 process passes at 10.4 ms
+  last / 27.2 ms peak. Foreground tree memory is **200.8 MB p95** with
   the Memory Investigator collapsed; opening it on demand costs 279.7 MB.
   Startup to the window is 415–506 ms; first data is 1.53–1.77 s.
 - Store latency 356–361 µs p50 / 468–598 µs p95 per 32-row batch; queue 64,
@@ -74,10 +85,12 @@ explicit policy and decision log. Security checks and remediation remain absent.
   foreground panel is mounted only when opened; five and thirty navigation
   cycles both added about 7 MB once, not growing with use.
 
-Still missing: security checks and any remediation. Process investigation is
+Still missing: security checks and general remediation. Process investigation is
 read-only and notification delivery only submits local toasts; the app never
-terminates or limits a process. Storage analysis is discovery only: it never
-deletes, moves, prunes or quarantines anything.
+terminates or limits a process. Storage analysis can now move the two allowlisted
+artifact kinds into quarantine after explicit consent, but it never deletes,
+permanently removes, prunes or automatically cleans anything, and v1 has no
+quarantine purge control.
 
 ## What it will do
 
