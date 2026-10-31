@@ -10,9 +10,12 @@
 //! elevation. Restore is the reverse handle rename and refuses an existing
 //! destination.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use doctor_core::cleanup::{CleanupBlockReason, CleanupObservation, CleanupTargetKind};
+use doctor_core::cleanup::{
+    CleanupBlockReason, CleanupObservation, CleanupTargetKind, QuarantineObservation,
+};
 use doctor_core::storage::FileIdentity;
 
 #[derive(Debug, Clone)]
@@ -41,6 +44,7 @@ impl CleanupFailure {
 pub struct QuarantineMove {
     pub quarantine_path: PathBuf,
     pub moved_at_unix_ms: u64,
+    pub captured_dir_write_unix_ms: Option<u64>,
     pub note: String,
 }
 
@@ -53,6 +57,115 @@ pub fn planned_quarantine_path(
     recovery_root
         .join(operation_id)
         .join(format!("{index:02}-{}", kind.expected_name()))
+}
+
+#[cfg(windows)]
+pub fn inspect_quarantine_entry(
+    recovery_root: &Path,
+    quarantine: &Path,
+    original: &Path,
+    expected: &FileIdentity,
+    captured_dir_write_unix_ms: Option<u64>,
+) -> QuarantineObservation {
+    use std::os::windows::fs::MetadataExt;
+
+    let mut observation = QuarantineObservation {
+        original_exists: std::fs::symlink_metadata(original).is_ok(),
+        ..QuarantineObservation::default()
+    };
+    let root = normalize_display(
+        std::fs::canonicalize(recovery_root).unwrap_or_else(|_| recovery_root.to_path_buf()),
+    );
+    let candidate = normalize_display(
+        std::fs::canonicalize(quarantine).unwrap_or_else(|_| quarantine.to_path_buf()),
+    );
+    if !is_under(&root, &candidate) {
+        observation.error =
+            Some("The recorded quarantine path is outside the configured recovery root.".into());
+        return observation;
+    }
+    if observation.original_exists
+        && let Ok(original_handle) = open_attributes(original)
+        && let Some(info) = file_info(original_handle.0)
+    {
+        observation.original_identity_matches = info.identity.as_ref() == Some(expected);
+    }
+    match std::fs::symlink_metadata(quarantine) {
+        Ok(metadata) => {
+            observation.exists = true;
+            observation.is_reparse_point =
+                metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            observation.is_directory = metadata.is_dir();
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return observation,
+        Err(error) => {
+            observation.error = Some(format!(
+                "The quarantine entry could not be inspected: {error}"
+            ));
+            return observation;
+        }
+    }
+    let handle = match open_attributes(quarantine) {
+        Ok(handle) => handle,
+        Err(error) => {
+            observation.error = Some(format!(
+                "The quarantine entry could not be opened for verification (Windows error {error})."
+            ));
+            return observation;
+        }
+    };
+    observation.accessible = true;
+    if let Some(info) = file_info(handle.0) {
+        observation.is_directory = info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        observation.is_reparse_point = info.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        observation.identity_matches = info.identity.as_ref() == Some(expected);
+        if let (Some(captured), Some(observed)) =
+            (captured_dir_write_unix_ms, info.last_write_unix_ms)
+        {
+            observation.modified_since_capture = captured.abs_diff(observed) > 2_000;
+        }
+    } else {
+        observation.error = Some("The quarantine entry identity could not be read.".into());
+    }
+    observation
+}
+
+#[cfg(not(windows))]
+pub fn inspect_quarantine_entry(
+    _recovery_root: &Path,
+    _quarantine: &Path,
+    _original: &Path,
+    _expected: &FileIdentity,
+    _captured_dir_write_unix_ms: Option<u64>,
+) -> QuarantineObservation {
+    QuarantineObservation {
+        original_exists: std::fs::symlink_metadata(_original).is_ok(),
+        error: Some("Quarantine inventory is implemented for Windows in this build.".into()),
+        ..QuarantineObservation::default()
+    }
+}
+
+/// Count entries directly under the quarantine root that are not journal-known
+/// operation directories. Deliberately non-recursive and bounded.
+pub fn count_unknown_quarantine_entries(
+    recovery_root: &Path,
+    known_operation_ids: &BTreeSet<String>,
+) -> usize {
+    const MAX_ENTRIES: usize = 1_024;
+    let Ok(entries) = std::fs::read_dir(recovery_root) else {
+        return 0;
+    };
+    let mut unknown = 0usize;
+    for (index, entry) in entries.flatten().enumerate() {
+        if index >= MAX_ENTRIES {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !known_operation_ids.contains(&name) {
+            unknown += 1;
+        }
+    }
+    unknown
 }
 
 pub fn available_bytes(path: &Path) -> Option<u64> {
@@ -286,6 +399,10 @@ pub fn quarantine_target(
 
     verify_quarantine_target(&destination, expected)
         .map_err(|error| error.at(destination.clone()))?;
+    let captured_dir_write_unix_ms = open_attributes(&destination)
+        .ok()
+        .and_then(|handle| file_info(handle.0))
+        .and_then(|info| info.last_write_unix_ms);
     let note = if std::fs::symlink_metadata(&absolute).is_ok() {
         "The recorded path now exists again; the verified directory was moved, and a new object at the old path was not touched.".into()
     } else {
@@ -294,6 +411,7 @@ pub fn quarantine_target(
     Ok(QuarantineMove {
         quarantine_path: destination,
         moved_at_unix_ms: now_ms(),
+        captured_dir_write_unix_ms,
         note,
     })
 }
@@ -539,6 +657,15 @@ mod win {
     pub struct Info {
         pub attributes: u32,
         pub identity: Option<FileIdentity>,
+        pub last_write_unix_ms: Option<u64>,
+    }
+
+    fn filetime_to_unix_ms(high: u32, low: u32) -> Option<u64> {
+        // 100 ns ticks since 1601-01-01; 116444736000000000 is 1970-01-01.
+        let ticks = ((high as u64) << 32) | low as u64;
+        ticks
+            .checked_sub(116_444_736_000_000_000)
+            .map(|ticks| ticks / 10_000)
     }
 
     pub fn open_attributes(path: &Path) -> Result<OwnedHandle, u32> {
@@ -598,6 +725,10 @@ mod win {
             attributes: info.dwFileAttributes,
             identity: (file_id != 0)
                 .then(|| FileIdentity::from_u64(info.dwVolumeSerialNumber, file_id)),
+            last_write_unix_ms: filetime_to_unix_ms(
+                info.ftLastWriteTime.dwHighDateTime,
+                info.ftLastWriteTime.dwLowDateTime,
+            ),
         })
     }
 
@@ -1087,5 +1218,147 @@ mod tests {
         .expect_err("recovery must fail");
         assert_eq!(failure.reason, CleanupBlockReason::RecoveryUnavailable);
         assert!(target.exists());
+    }
+
+    #[test]
+    fn captured_entry_keeps_its_identity_inside_the_recovery_root() {
+        let fixture = Fixture::new("inventory");
+        let (_, target) = fixture.rust_project();
+        let expected = identity(&target);
+        let moved = quarantine_target(
+            &fixture.root,
+            "project\\target",
+            CleanupTargetKind::RustTarget,
+            &expected,
+            &fixture.recovery,
+            "op-inventory",
+            42,
+        )
+        .expect("quarantine");
+        let observation = inspect_quarantine_entry(
+            &fixture.recovery,
+            &moved.quarantine_path,
+            &target,
+            &expected,
+            Some(42),
+        );
+        assert!(observation.exists);
+        assert!(observation.accessible);
+        assert!(observation.identity_matches);
+        assert!(observation.is_directory);
+        assert!(!observation.original_exists);
+        assert!(observation.error.is_none());
+    }
+
+    #[test]
+    fn replaced_quarantine_contents_are_reported_as_a_mismatch() {
+        let fixture = Fixture::new("tampered");
+        let (_, target) = fixture.rust_project();
+        let expected = identity(&target);
+        let moved = quarantine_target(
+            &fixture.root,
+            "project\\target",
+            CleanupTargetKind::RustTarget,
+            &expected,
+            &fixture.recovery,
+            "op-tampered",
+            0,
+        )
+        .expect("quarantine");
+        fs::remove_dir_all(&moved.quarantine_path).expect("remove captured entry");
+        fs::create_dir_all(&moved.quarantine_path).expect("impostor");
+        let observation = inspect_quarantine_entry(
+            &fixture.recovery,
+            &moved.quarantine_path,
+            &target,
+            &expected,
+            None,
+        );
+        assert!(observation.exists);
+        assert!(!observation.identity_matches);
+        assert!(observation.error.is_none());
+    }
+
+    #[test]
+    fn inspection_verifies_the_original_identity_after_a_restore_rename() {
+        let fixture = Fixture::new("restored-identity");
+        let (_, target) = fixture.rust_project();
+        let expected = identity(&target);
+        let moved = quarantine_target(
+            &fixture.root,
+            "project\\target",
+            CleanupTargetKind::RustTarget,
+            &expected,
+            &fixture.recovery,
+            "op-restored-identity",
+            0,
+        )
+        .expect("quarantine");
+        restore_target(
+            &fixture.root,
+            "project\\target",
+            &moved.quarantine_path,
+            &expected,
+            &fixture.recovery,
+        )
+        .expect("restore");
+        let observation = inspect_quarantine_entry(
+            &fixture.recovery,
+            &moved.quarantine_path,
+            &target,
+            &expected,
+            None,
+        );
+        assert!(!observation.exists);
+        assert!(observation.original_exists);
+        assert!(observation.original_identity_matches);
+    }
+
+    #[test]
+    fn inspection_reports_a_restored_original_path_collision() {
+        let fixture = Fixture::new("collision");
+        let (project, target) = fixture.rust_project();
+        let expected = identity(&target);
+        let moved = quarantine_target(
+            &fixture.root,
+            "project\\target",
+            CleanupTargetKind::RustTarget,
+            &expected,
+            &fixture.recovery,
+            "op-collision",
+            0,
+        )
+        .expect("quarantine");
+        fs::create_dir_all(project.join("target")).expect("new original");
+        let observation = inspect_quarantine_entry(
+            &fixture.recovery,
+            &moved.quarantine_path,
+            &target,
+            &expected,
+            None,
+        );
+        assert!(observation.original_exists);
+        assert!(observation.identity_matches);
+        assert!(!observation.original_identity_matches);
+    }
+
+    #[test]
+    fn missing_and_foreign_quarantine_paths_fail_closed() {
+        let fixture = Fixture::new("missing");
+        let (_, target) = fixture.rust_project();
+        let expected = identity(&target);
+        let absent = fixture.recovery.join("op-missing").join("00-x");
+        let missing =
+            inspect_quarantine_entry(&fixture.recovery, &absent, &target, &expected, None);
+        assert!(!missing.exists);
+        assert!(!missing.identity_matches);
+        assert!(missing.error.is_none());
+
+        let foreign = fixture.root.join("not-in-quarantine");
+        fs::create_dir_all(&foreign).expect("foreign dir");
+        let outside =
+            inspect_quarantine_entry(&fixture.recovery, &foreign, &target, &expected, None);
+        assert!(!outside.identity_matches);
+        assert!(outside.error.is_some());
     }
 }

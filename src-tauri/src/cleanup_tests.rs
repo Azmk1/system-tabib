@@ -2,7 +2,7 @@ use super::*;
 
 use doctor_core::cleanup::{
     CleanupJournal, CleanupOperation, CleanupTargetKind, CleanupTargetOutcome, CleanupTargetRecord,
-    journal_to_json,
+    QuarantineStatus, journal_to_json,
 };
 use doctor_platform::{ScanLimits, scan_once};
 use std::fs;
@@ -270,14 +270,15 @@ fn cancellation_before_the_worker_starts_moves_nothing() {
         total_targets: preview.targets.len(),
         cancel_requested: true,
     }));
-    service.run_operation(
-        "op-cancel-test".into(),
-        fixture.root.clone(),
-        fixture.base.join("app").join("quarantine"),
-        preview.targets,
-        Arc::new(AtomicBool::new(true)),
-        Arc::clone(&progress),
-    );
+    service.run_operation(RunRequest {
+        operation_id: "op-cancel-test".into(),
+        root: fixture.root.clone(),
+        recovery_root: fixture.base.join("app").join("quarantine"),
+        targets: preview.targets,
+        cancel: Arc::new(AtomicBool::new(true)),
+        start_gate: Arc::new(Mutex::new(())),
+        progress: Arc::clone(&progress),
+    });
     assert_eq!(
         progress.lock().unwrap().state,
         CleanupOperationState::Cancelled
@@ -324,6 +325,14 @@ fn a_crash_during_move_is_resolved_only_after_quarantine_identity_verification()
                 kind: CleanupTargetKind::RustTarget,
                 identity,
                 allocated_bytes: candidate.allocated_bytes.unwrap_or(candidate.logical_bytes),
+                logical_bytes: Some(candidate.logical_bytes),
+                risk: Some(candidate.classification.risk),
+                confidence: Some(candidate.classification.confidence),
+                evidence: Some(candidate.classification.reason.clone()),
+                impact: Some(candidate.classification.impact.clone()),
+                regeneration: Some(candidate.classification.regeneration.clone()),
+                limitations: Some(candidate.classification.limitations.clone()),
+                captured_dir_write_unix_ms: None,
                 quarantine_path: Some(moved.quarantine_path.display().to_string()),
                 outcome: CleanupTargetOutcome::Moving,
                 note: "interrupted test record".into(),
@@ -348,8 +357,27 @@ fn a_crash_during_move_is_resolved_only_after_quarantine_identity_verification()
     assert_eq!(operation.targets[0].outcome, CleanupTargetOutcome::Moved);
     assert!(!target.exists());
     assert!(moved.quarantine_path.exists());
-    service.shutdown();
+    restored
+        .restore("op-interrupted", "project\\target", true, now_ms())
+        .expect("explicit restore after restart reconciliation");
+    assert!(target.exists());
+    assert!(!moved.quarantine_path.exists());
+    let recovered = restored.status();
+    assert!(recovered.available);
+    assert_eq!(
+        recovered.operations.last().expect("operation").state,
+        CleanupOperationState::Recovered
+    );
     restored.shutdown();
+    let reopened = CleanupService::from_base(fixture.base.join("app"));
+    let persisted = reopened.status();
+    assert!(persisted.available);
+    assert_eq!(
+        persisted.operations.last().expect("operation").state,
+        CleanupOperationState::Recovered
+    );
+    reopened.shutdown();
+    service.shutdown();
 }
 
 #[test]
@@ -382,6 +410,14 @@ fn a_crash_before_move_does_not_claim_a_move() {
                 kind: CleanupTargetKind::RustTarget,
                 identity: candidate.identity.clone().expect("identity"),
                 allocated_bytes: 0,
+                logical_bytes: None,
+                risk: None,
+                confidence: None,
+                evidence: None,
+                impact: None,
+                regeneration: None,
+                limitations: None,
+                captured_dir_write_unix_ms: None,
                 quarantine_path: Some(
                     fixture
                         .base
@@ -419,6 +455,250 @@ fn a_crash_before_move_does_not_claim_a_move() {
     assert_eq!(operation.state, CleanupOperationState::Interrupted);
     assert_eq!(operation.targets[0].outcome, CleanupTargetOutcome::Failed);
     assert!(target.exists());
+    service.shutdown();
+}
+
+#[test]
+fn quarantine_inventory_tracks_captured_then_restored_metadata() {
+    let fixture = Fixture::new("inventory");
+    let target = fixture.project("project");
+    let scan = fixture.scan();
+    let service = fixture.service();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["project\\target".into()],
+            now_ms(),
+        )
+        .expect("preview");
+    service
+        .execute(&preview.preview_id, true, &scan, now_ms())
+        .expect("execute");
+    let dashboard = wait_terminal(&service);
+    let operation = dashboard.operations.last().expect("operation");
+    let item = service
+        .inventory()
+        .expect("inventory")
+        .items
+        .into_iter()
+        .find(|item| item.operation_id == operation.id)
+        .expect("captured item");
+    assert_eq!(item.status, QuarantineStatus::Captured);
+    assert!(item.can_restore);
+    assert_eq!(item.operation_state, CleanupOperationState::Completed);
+    assert_eq!(item.kind, CleanupTargetKind::RustTarget);
+    assert!(item.allocated_bytes >= 8192);
+    assert_eq!(item.logical_bytes, Some(8192));
+    assert!(item.risk.is_some());
+    assert!(item.confidence.is_some());
+    assert!(item.evidence.is_some());
+    assert!(item.captured_at_unix_ms.is_some());
+    assert!(item.last_verified_at_unix_ms > 0);
+
+    service
+        .restore(&operation.id, "project\\target", true, now_ms())
+        .expect("restore");
+    assert!(target.exists());
+    let after = service.inventory().expect("inventory after restore");
+    assert_eq!(after.captured_count, 0);
+    assert_eq!(after.restored_count, 1);
+    let item = after.items.first().expect("restored item");
+    assert_eq!(item.status, QuarantineStatus::Restored);
+    assert!(!item.can_restore);
+    assert!(item.restored_at_unix_ms.is_some());
+    service.shutdown();
+}
+
+#[test]
+fn quarantine_inventory_flags_missing_collision_and_identity_changes() {
+    let fixture = Fixture::new("inventory-bad");
+    let target = fixture.project("project");
+    let scan = fixture.scan();
+    let service = fixture.service();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["project\\target".into()],
+            now_ms(),
+        )
+        .expect("preview");
+    service
+        .execute(&preview.preview_id, true, &scan, now_ms())
+        .expect("execute");
+    let dashboard = wait_terminal(&service);
+    let operation = dashboard.operations.last().expect("operation").clone();
+    let quarantine = PathBuf::from(
+        operation.targets[0]
+            .quarantine_path
+            .as_ref()
+            .expect("quarantine path"),
+    );
+    assert!(!target.exists());
+
+    fs::create_dir_all(&target).expect("recreated original");
+    let collision = service.inventory().expect("inventory").items.remove(0);
+    assert_eq!(collision.status, QuarantineStatus::Inconsistent);
+    assert!(!collision.can_restore);
+    fs::remove_dir_all(&target).expect("remove recreated original");
+
+    fs::remove_dir_all(&quarantine).expect("remove quarantine");
+    let missing = service.inventory().expect("inventory").items.remove(0);
+    assert_eq!(missing.status, QuarantineStatus::Missing);
+    assert!(!missing.can_restore);
+
+    fs::create_dir_all(&quarantine).expect("replacement quarantine");
+    let changed = service.inventory().expect("inventory").items.remove(0);
+    assert_eq!(changed.status, QuarantineStatus::Inconsistent);
+    assert!(!changed.can_restore);
+    service.shutdown();
+}
+
+#[test]
+fn invalidating_a_preview_rejects_the_pending_authorization() {
+    let fixture = Fixture::new("invalidate");
+    let target = fixture.project("project");
+    let scan = fixture.scan();
+    let service = fixture.service();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["project\\target".into()],
+            now_ms(),
+        )
+        .expect("preview");
+    service.invalidate_preview();
+    assert!(
+        service
+            .execute(&preview.preview_id, true, &scan, now_ms())
+            .is_err()
+    );
+    assert!(target.exists());
+    assert!(service.status().operations.is_empty());
+    service.shutdown();
+}
+
+#[test]
+fn simultaneous_execute_requests_consume_the_preview_once() {
+    use std::sync::Barrier;
+
+    let fixture = Fixture::new("concurrent");
+    let _first = fixture.project("a");
+    let _second = fixture.project("b");
+    let scan = Arc::new(fixture.scan());
+    let service = fixture.service();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["a\\target".into(), "b\\target".into()],
+            now_ms(),
+        )
+        .expect("preview");
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let service = service.clone();
+        let scan = Arc::clone(&scan);
+        let barrier = Arc::clone(&barrier);
+        let preview_id = preview.preview_id.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            service
+                .execute(&preview_id, true, &scan, now_ms())
+                .map(|_| ())
+        }));
+    }
+    let results: Vec<Result<(), String>> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("thread"))
+        .collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let dashboard = wait_terminal(&service);
+    assert_eq!(dashboard.operations.len(), 1);
+    assert_eq!(
+        dashboard.operations[0]
+            .targets
+            .iter()
+            .filter(|target| target.outcome == CleanupTargetOutcome::Moved)
+            .count(),
+        2
+    );
+    service.shutdown();
+}
+
+#[test]
+fn expired_preview_is_rejected_without_moving_anything() {
+    let fixture = Fixture::new("expired");
+    let target = fixture.project("project");
+    let scan = fixture.scan();
+    let service = fixture.service();
+    let issued_at = now_ms();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["project\\target".into()],
+            issued_at,
+        )
+        .expect("preview");
+    let late = issued_at + preview.expires_at_unix_ms - preview.created_at_unix_ms + 1;
+    let error = service
+        .execute(&preview.preview_id, true, &scan, late)
+        .expect_err("expired preview must not authorize a move");
+    assert!(error.contains("expired") || error.contains("stale"));
+    assert!(target.exists());
+    assert!(service.status().operations.is_empty());
+    service.shutdown();
+}
+
+#[test]
+fn simultaneous_restores_of_one_target_are_serialized() {
+    use std::sync::Barrier;
+
+    let fixture = Fixture::new("restore-race");
+    let target = fixture.project("project");
+    let scan = fixture.scan();
+    let service = fixture.service();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["project\\target".into()],
+            now_ms(),
+        )
+        .expect("preview");
+    service
+        .execute(&preview.preview_id, true, &scan, now_ms())
+        .expect("execute");
+    let dashboard = wait_terminal(&service);
+    let operation_id = dashboard.operations.last().expect("operation").id.clone();
+
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let service = service.clone();
+        let barrier = Arc::clone(&barrier);
+        let operation_id = operation_id.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            service
+                .restore(&operation_id, "project\\target", true, now_ms())
+                .map(|_| ())
+        }));
+    }
+    let results: Vec<Result<(), String>> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("thread"))
+        .collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(target.exists());
+    let inventory = service.inventory().expect("inventory");
+    assert_eq!(inventory.captured_count, 0);
+    assert_eq!(inventory.restored_count, 1);
+    assert!(!inventory.items[0].can_restore);
     service.shutdown();
 }
 

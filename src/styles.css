@@ -2763,6 +2763,39 @@ body {
   border-bottom: 0;
 }
 
+.storage__inventory {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.storage__inventory-list {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.storage__inventory-item {
+  border-left: 2px solid var(--line-soft);
+  padding-left: 7px;
+}
+
+.storage__inventory-item--captured,
+.storage__inventory-item--restored {
+  border-left-color: rgba(120, 220, 160, 0.65);
+}
+
+.storage__inventory-item--missing {
+  border-left-color: var(--crit);
+}
+
+.storage__inventory-item--inconsistent,
+.storage__inventory-item--uncertain {
+  border-left-color: var(--warn);
+}
+
 @media (max-width: 900px) {
   .storage__cleanup-detail {
     grid-template-columns: minmax(0, 1fr);

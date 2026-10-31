@@ -91,6 +91,7 @@ pub enum CleanupBlockReason {
     NestedSelection,
     TooManyTargets,
     ScanMismatch,
+    PreviewExpired,
 }
 
 impl CleanupBlockReason {
@@ -116,6 +117,7 @@ impl CleanupBlockReason {
             Self::ChangedSincePreview => "candidate changed after the preview",
             Self::RecoveryUnavailable => "same-volume recovery is unavailable",
             Self::NotChecked => "candidate was not checked",
+            Self::PreviewExpired => "the cleanup preview expired; prepare a fresh preview",
             Self::DuplicateSelection => "candidate was selected more than once",
             Self::NestedSelection => "selections overlap",
             Self::TooManyTargets => "too many targets",
@@ -228,6 +230,7 @@ pub struct CleanupPreviewInput {
 #[serde(rename_all = "snake_case")]
 pub enum CleanupOperationState {
     Running,
+    Restoring,
     Completed,
     Partial,
     Failed,
@@ -238,12 +241,13 @@ pub enum CleanupOperationState {
 
 impl CleanupOperationState {
     pub fn is_terminal(self) -> bool {
-        !matches!(self, Self::Running)
+        !matches!(self, Self::Running | Self::Restoring)
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Running => "in progress",
+            Self::Restoring => "restore in progress",
             Self::Completed => "completed",
             Self::Partial => "partially completed",
             Self::Failed => "failed",
@@ -295,11 +299,47 @@ pub struct CleanupTargetRecord {
     pub kind: CleanupTargetKind,
     pub identity: FileIdentity,
     pub allocated_bytes: u64,
+    /// Scan-time logical size. Optional so journals written by Phase 2C still
+    /// parse; inventory shows the gap instead of inventing a value.
+    #[serde(default)]
+    pub logical_bytes: Option<u64>,
+    #[serde(default)]
+    pub risk: Option<CandidateRisk>,
+    #[serde(default)]
+    pub confidence: Option<Confidence>,
+    #[serde(default)]
+    pub evidence: Option<String>,
+    #[serde(default)]
+    pub impact: Option<String>,
+    #[serde(default)]
+    pub regeneration: Option<String>,
+    #[serde(default)]
+    pub limitations: Option<String>,
+    /// Directory write time at capture. A later change is a bounded warning,
+    /// not proof that contents changed.
+    #[serde(default)]
+    pub captured_dir_write_unix_ms: Option<u64>,
     pub quarantine_path: Option<String>,
     pub outcome: CleanupTargetOutcome,
     pub note: String,
     pub moved_at_unix_ms: Option<u64>,
     pub restored_at_unix_ms: Option<u64>,
+}
+
+impl CleanupTargetOutcome {
+    /// Outcomes that can still have a recoverable object in quarantine. These
+    /// are the only targets inventory inspects; never-captured targets are not
+    /// quarantined items.
+    pub fn is_quarantine_tracked(self) -> bool {
+        matches!(
+            self,
+            Self::Moved
+                | Self::Restored
+                | Self::Restoring
+                | Self::RestoreInterrupted
+                | Self::VerificationFailed
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -391,6 +431,279 @@ pub struct CleanupDashboard {
     pub active: Option<CleanupProgress>,
     pub operations: Vec<CleanupOperation>,
     pub recovery_root: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarantineStatus {
+    Captured,
+    Restored,
+    Missing,
+    Inconsistent,
+    Uncertain,
+}
+
+impl QuarantineStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Captured => "captured",
+            Self::Restored => "restored",
+            Self::Missing => "missing",
+            Self::Inconsistent => "inconsistent",
+            Self::Uncertain => "uncertain",
+        }
+    }
+}
+
+/// Metadata-only observation of one journal-known quarantine entry. Inventory
+/// never recurses into the entry and never reads file contents.
+#[derive(Debug, Clone, Default)]
+pub struct QuarantineObservation {
+    pub exists: bool,
+    pub accessible: bool,
+    pub is_directory: bool,
+    pub is_reparse_point: bool,
+    pub identity_matches: bool,
+    pub original_exists: bool,
+    /// The path at the original location has the journal's file identity. This
+    /// distinguishes a completed-but-unrecorded restore from a recreated path.
+    pub original_identity_matches: bool,
+    /// The directory write time differs from the captured time by more than a
+    /// small timestamp tolerance. This is a warning, not proof of change.
+    pub modified_since_capture: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuarantineItem {
+    pub operation_id: String,
+    pub operation_state: CleanupOperationState,
+    pub operation_created_at_unix_ms: u64,
+    pub operation_finished_at_unix_ms: Option<u64>,
+    pub path: String,
+    pub kind: CleanupTargetKind,
+    pub identity: FileIdentity,
+    pub logical_bytes: Option<u64>,
+    pub allocated_bytes: u64,
+    pub quarantine_path: Option<String>,
+    pub outcome: CleanupTargetOutcome,
+    pub note: String,
+    pub captured_at_unix_ms: Option<u64>,
+    pub restored_at_unix_ms: Option<u64>,
+    pub risk: Option<CandidateRisk>,
+    pub confidence: Option<Confidence>,
+    pub evidence: Option<String>,
+    pub impact: Option<String>,
+    pub regeneration: Option<String>,
+    pub limitations: Option<String>,
+    pub status: QuarantineStatus,
+    pub detail: String,
+    pub can_restore: bool,
+    pub last_verified_at_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuarantineInventory {
+    pub generated_at_unix_ms: u64,
+    pub items: Vec<QuarantineItem>,
+    pub captured_count: usize,
+    pub restored_count: usize,
+    pub missing_count: usize,
+    pub inconsistent_count: usize,
+    pub uncertain_count: usize,
+    /// Sum of scan-time allocated estimates for captured entries. This is not
+    /// physical usage and not reclaimed space; the quarantine is same-volume.
+    pub captured_allocated_bytes: u64,
+    pub captured_logical_bytes: u64,
+    pub unknown_entry_count: usize,
+    pub limitations: Vec<String>,
+    pub detail: Option<String>,
+}
+
+/// Classify one journal target from read-only observations. Returns `None` for
+/// targets that never had a quarantine entry. Policy is deliberately
+/// conservative: identity or location ambiguity is never labelled captured.
+///
+/// The returned `can_restore` is only an offer to run the separate confirmed
+/// restore path, which re-checks everything before renaming.
+pub fn classify_quarantine_target(
+    operation: &CleanupOperation,
+    target: &CleanupTargetRecord,
+    observation: &QuarantineObservation,
+    now_unix_ms: u64,
+) -> Option<QuarantineItem> {
+    if !target.outcome.is_quarantine_tracked() {
+        return None;
+    }
+    let status: QuarantineStatus;
+    let detail: String;
+    let mut can_restore = false;
+    let valid_entry = observation.exists
+        && observation.accessible
+        && observation.is_directory
+        && !observation.is_reparse_point
+        && observation.identity_matches;
+
+    match target.outcome {
+        CleanupTargetOutcome::Restored => {
+            if observation.exists {
+                status = QuarantineStatus::Inconsistent;
+                detail = "The journal says this target was restored, but the quarantine entry still exists.".into();
+            } else if observation.original_exists {
+                status = QuarantineStatus::Restored;
+                detail = "Restored at the original path; no quarantine entry remains.".into();
+            } else {
+                status = QuarantineStatus::Uncertain;
+                detail = "The journal says this target was restored, but neither the original path nor a quarantine entry exists.".into();
+            }
+        }
+        CleanupTargetOutcome::Moved => {
+            if !observation.exists {
+                status = QuarantineStatus::Missing;
+                detail = if observation.original_exists {
+                    "The quarantine entry is missing; the original path exists and may have been recreated."
+                } else {
+                    "The quarantine entry is missing and the original path is also absent. Inspect the quarantine directory before acting."
+                }
+                .into();
+            } else if !valid_entry {
+                status = QuarantineStatus::Inconsistent;
+                detail = observation.error.clone().unwrap_or_else(|| {
+                    "The quarantine entry is inaccessible, not a plain directory, or its identity does not match the journal."
+                        .into()
+                });
+            } else if observation.original_exists {
+                status = QuarantineStatus::Inconsistent;
+                detail = "The quarantine entry is valid, but the original path exists. Restore would refuse to overwrite it.".into();
+            } else {
+                status = QuarantineStatus::Captured;
+                can_restore = true;
+                detail = if observation.modified_since_capture {
+                    "Captured and identity-verified. The directory write time changed since capture; contents may have changed, but restore would not overwrite anything."
+                } else {
+                    "Captured and identity-verified; the original path is free."
+                }
+                .into();
+            }
+        }
+        CleanupTargetOutcome::Restoring | CleanupTargetOutcome::RestoreInterrupted => {
+            if valid_entry && !observation.original_exists {
+                status = QuarantineStatus::Uncertain;
+                can_restore = true;
+                detail = "A restore was interrupted before the original path existed. The quarantine entry is intact and can be retried after confirmation.".into();
+            } else if valid_entry {
+                status = QuarantineStatus::Inconsistent;
+                detail = "A restore was interrupted and both the quarantine entry and original path exist. Inspect before acting; restore would refuse to overwrite.".into();
+            } else if !observation.exists
+                && observation.original_exists
+                && observation.original_identity_matches
+            {
+                status = QuarantineStatus::Restored;
+                detail = "Recovered after an interrupted restore: the original path has the journal's identity and no quarantine entry remains. The journal outcome was not rewritten.".into();
+            } else if !observation.exists && observation.original_exists {
+                status = QuarantineStatus::Uncertain;
+                detail = "A restore was interrupted; the original path exists but its identity does not match, and the quarantine entry is gone. Inspect both locations manually.".into();
+            } else {
+                status = QuarantineStatus::Uncertain;
+                detail = "A restore was interrupted and the recorded paths do not reconcile. Inspect both locations manually.".into();
+            }
+        }
+        CleanupTargetOutcome::VerificationFailed => {
+            if valid_entry {
+                status = QuarantineStatus::Inconsistent;
+                detail = "The journal recorded a failed move, but a matching quarantine entry exists. Inspect it before acting.".into();
+            } else {
+                status = QuarantineStatus::Missing;
+                detail = "The journal recorded a failed move and no matching quarantine entry was found.".into();
+            }
+        }
+        _ => return None,
+    }
+
+    Some(QuarantineItem {
+        operation_id: operation.id.clone(),
+        operation_state: operation.state,
+        operation_created_at_unix_ms: operation.created_at_unix_ms,
+        operation_finished_at_unix_ms: operation.finished_at_unix_ms,
+        path: target.path.clone(),
+        kind: target.kind,
+        identity: target.identity.clone(),
+        logical_bytes: target.logical_bytes,
+        allocated_bytes: target.allocated_bytes,
+        quarantine_path: target.quarantine_path.clone(),
+        outcome: target.outcome,
+        note: target.note.clone(),
+        captured_at_unix_ms: target.moved_at_unix_ms,
+        restored_at_unix_ms: target.restored_at_unix_ms,
+        risk: target.risk,
+        confidence: target.confidence,
+        evidence: target.evidence.clone(),
+        impact: target.impact.clone(),
+        regeneration: target.regeneration.clone(),
+        limitations: target.limitations.clone(),
+        status,
+        detail,
+        can_restore,
+        last_verified_at_unix_ms: now_unix_ms,
+    })
+}
+
+pub fn summarize_quarantine(
+    items: Vec<QuarantineItem>,
+    unknown_entry_count: usize,
+    generated_at_unix_ms: u64,
+) -> QuarantineInventory {
+    let count =
+        |status: QuarantineStatus| items.iter().filter(|item| item.status == status).count();
+    let captured_count = count(QuarantineStatus::Captured);
+    // Totals are keyed by quarantine location so a duplicated journal record
+    // cannot inflate the shown occupied space.
+    let mut seen = BTreeSet::new();
+    let mut captured_allocated_bytes = 0u64;
+    let mut captured_logical_bytes = 0u64;
+    for item in items
+        .iter()
+        .filter(|item| item.status == QuarantineStatus::Captured)
+    {
+        let key = item
+            .quarantine_path
+            .as_deref()
+            .unwrap_or(&item.path)
+            .to_ascii_lowercase();
+        if seen.insert(key) {
+            captured_allocated_bytes =
+                captured_allocated_bytes.saturating_add(item.allocated_bytes);
+            captured_logical_bytes =
+                captured_logical_bytes.saturating_add(item.logical_bytes.unwrap_or(0));
+        }
+    }
+    QuarantineInventory {
+        generated_at_unix_ms,
+        restored_count: count(QuarantineStatus::Restored),
+        missing_count: count(QuarantineStatus::Missing),
+        inconsistent_count: count(QuarantineStatus::Inconsistent),
+        uncertain_count: count(QuarantineStatus::Uncertain),
+        items,
+        captured_count,
+        captured_allocated_bytes,
+        captured_logical_bytes,
+        unknown_entry_count,
+        limitations: vec![
+            "Recorded sizes are scan-time estimates from the capture journal, not a live recursive measurement. Same-volume quarantine does not reclaim space.".into(),
+            "Only journal-known entries are inspected. Unknown quarantine entries are counted, not opened or traversed.".into(),
+            "Identity checks cover the directory object. Contents are not read or hashed; a changed write time is a warning, not proof of modification.".into(),
+            "Last verification is the time of this inventory refresh, not continuous monitoring.".into(),
+            "Restore is always a separate, explicitly confirmed action and refuses an existing original path.".into(),
+        ],
+        detail: (unknown_entry_count > 0).then(|| {
+            format!(
+                "{unknown_entry_count} unrecognised entr{} exist directly under the quarantine root; they were not inspected.",
+                if unknown_entry_count == 1 { "y" } else { "ies" }
+            )
+        }),
+    }
 }
 
 /// The only action Phase 2C can perform. Spelled out so future code cannot
@@ -905,7 +1218,7 @@ pub fn validate_cleanup_redeem(
         return Err(CleanupBlockReason::ScanMismatch);
     }
     if now_unix_ms > preview.expires_at_unix_ms {
-        return Err(CleanupBlockReason::NotChecked);
+        return Err(CleanupBlockReason::PreviewExpired);
     }
     if preview.scan_root != scan_root
         || preview.scan_finished_at_unix_ms != scan_finished_at_unix_ms
@@ -1004,6 +1317,29 @@ pub fn validate_journal(journal: &CleanupJournal) -> Result<(), String> {
                     operation.id, target.path
                 ));
             }
+            for (field, value) in [
+                ("evidence", target.evidence.as_ref()),
+                ("impact", target.impact.as_ref()),
+                ("regeneration", target.regeneration.as_ref()),
+                ("limitations", target.limitations.as_ref()),
+            ] {
+                if value.is_some_and(|value| value.chars().count() > MAX_CLEANUP_NOTE_CHARS) {
+                    return Err(format!(
+                        "operation '{}' has oversized {field} metadata for '{}'",
+                        operation.id, target.path
+                    ));
+                }
+            }
+            if target
+                .quarantine_path
+                .as_ref()
+                .is_some_and(|path| path.chars().count() > MAX_CLEANUP_PATH_CHARS)
+            {
+                return Err(format!(
+                    "operation '{}' has an oversized quarantine path for '{}'",
+                    operation.id, target.path
+                ));
+            }
             let needs_quarantine = matches!(
                 target.outcome,
                 CleanupTargetOutcome::Moving
@@ -1035,12 +1371,18 @@ pub fn validate_journal(journal: &CleanupJournal) -> Result<(), String> {
 pub fn reconcile_interrupted_journal(journal: &mut CleanupJournal, now_unix_ms: u64) -> bool {
     let mut changed = false;
     for operation in &mut journal.operations {
-        if operation.state == CleanupOperationState::Running {
+        if matches!(
+            operation.state,
+            CleanupOperationState::Running | CleanupOperationState::Restoring
+        ) {
+            let was_restoring = operation.state == CleanupOperationState::Restoring;
             operation.state = CleanupOperationState::Interrupted;
             operation.finished_at_unix_ms = Some(now_unix_ms);
-            operation.note = Some(
-                "The application stopped while this operation was in progress. Moved targets remain in quarantine; verify before acting.".into(),
-            );
+            operation.note = Some(if was_restoring {
+                "The application stopped while a restore was in progress; the original and quarantine paths must be inspected.".into()
+            } else {
+                "The application stopped while this operation was in progress. Moved targets remain in quarantine; verify before acting.".into()
+            });
             changed = true;
         }
         for target in &mut operation.targets {
@@ -1437,8 +1779,184 @@ mod tests {
         );
         assert_eq!(
             validate_cleanup_redeem(&preview, "preview-1", true, 999_999, &scan.root, 2),
-            Err(CleanupBlockReason::NotChecked)
+            Err(CleanupBlockReason::PreviewExpired)
         );
+    }
+
+    #[test]
+    fn quarantine_inventory_classifies_captured_missing_and_ambiguous_entries() {
+        let mut operation = operation();
+        let target = operation.targets[0].clone();
+        let captured = QuarantineObservation {
+            exists: true,
+            accessible: true,
+            is_directory: true,
+            identity_matches: true,
+            ..QuarantineObservation::default()
+        };
+        let item = classify_quarantine_target(&operation, &target, &captured, 50).unwrap();
+        assert_eq!(item.status, QuarantineStatus::Captured);
+        assert!(item.can_restore);
+        assert_eq!(item.allocated_bytes, 42 * 1024 * 1024);
+
+        let missing =
+            classify_quarantine_target(&operation, &target, &QuarantineObservation::default(), 51)
+                .unwrap();
+        assert_eq!(missing.status, QuarantineStatus::Missing);
+        assert!(!missing.can_restore);
+
+        let collision = classify_quarantine_target(
+            &operation,
+            &target,
+            &QuarantineObservation {
+                original_exists: true,
+                ..captured.clone()
+            },
+            52,
+        )
+        .unwrap();
+        assert_eq!(collision.status, QuarantineStatus::Inconsistent);
+        assert!(!collision.can_restore);
+
+        let mismatch = classify_quarantine_target(
+            &operation,
+            &target,
+            &QuarantineObservation {
+                identity_matches: false,
+                error: Some("identity mismatch".into()),
+                ..captured.clone()
+            },
+            53,
+        )
+        .unwrap();
+        assert_eq!(mismatch.status, QuarantineStatus::Inconsistent);
+        assert!(!mismatch.can_restore);
+
+        operation.targets[0].outcome = CleanupTargetOutcome::Pending;
+        assert!(
+            classify_quarantine_target(&operation, &operation.targets[0], &captured, 54).is_none()
+        );
+    }
+
+    #[test]
+    fn quarantine_inventory_handles_restore_states_and_totals() {
+        let operation = operation();
+        let mut target = operation.targets[0].clone();
+        target.outcome = CleanupTargetOutcome::Restored;
+        let restored = classify_quarantine_target(
+            &operation,
+            &target,
+            &QuarantineObservation {
+                original_exists: true,
+                ..QuarantineObservation::default()
+            },
+            60,
+        )
+        .unwrap();
+        assert_eq!(restored.status, QuarantineStatus::Restored);
+        assert!(!restored.can_restore);
+
+        target.outcome = CleanupTargetOutcome::RestoreInterrupted;
+        let interrupted = classify_quarantine_target(
+            &operation,
+            &target,
+            &QuarantineObservation {
+                exists: true,
+                accessible: true,
+                is_directory: true,
+                identity_matches: true,
+                ..QuarantineObservation::default()
+            },
+            61,
+        )
+        .unwrap();
+        assert_eq!(interrupted.status, QuarantineStatus::Uncertain);
+        assert!(interrupted.can_restore);
+
+        target.outcome = CleanupTargetOutcome::Moved;
+        let modified = classify_quarantine_target(
+            &operation,
+            &target,
+            &QuarantineObservation {
+                exists: true,
+                accessible: true,
+                is_directory: true,
+                identity_matches: true,
+                modified_since_capture: true,
+                ..QuarantineObservation::default()
+            },
+            62,
+        )
+        .unwrap();
+        assert_eq!(modified.status, QuarantineStatus::Captured);
+        assert!(modified.detail.contains("write time changed"));
+
+        let inventory = summarize_quarantine(vec![restored, interrupted, modified], 2, 63);
+        assert_eq!(inventory.restored_count, 1);
+        assert_eq!(inventory.uncertain_count, 1);
+        assert_eq!(inventory.captured_count, 1);
+        assert_eq!(inventory.captured_allocated_bytes, 42 * 1024 * 1024);
+        assert_eq!(inventory.unknown_entry_count, 2);
+        assert!(
+            inventory
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("2 unrecognised")
+        );
+    }
+
+    #[test]
+    fn interrupted_restore_is_recovered_only_with_matching_original_identity() {
+        let operation = operation();
+        let mut target = operation.targets[0].clone();
+        target.outcome = CleanupTargetOutcome::RestoreInterrupted;
+        let incomplete = QuarantineObservation {
+            original_exists: true,
+            ..QuarantineObservation::default()
+        };
+        let item = classify_quarantine_target(&operation, &target, &incomplete, 65).unwrap();
+        assert_eq!(item.status, QuarantineStatus::Uncertain);
+
+        let recovered = QuarantineObservation {
+            original_exists: true,
+            original_identity_matches: true,
+            ..QuarantineObservation::default()
+        };
+        let item = classify_quarantine_target(&operation, &target, &recovered, 66).unwrap();
+        assert_eq!(item.status, QuarantineStatus::Restored);
+        assert!(!item.can_restore);
+        assert!(
+            item.detail
+                .contains("Recovered after an interrupted restore")
+        );
+    }
+
+    #[test]
+    fn duplicate_journal_records_do_not_inflate_quarantine_space() {
+        let operation = operation();
+        let item = classify_quarantine_target(
+            &operation,
+            &operation.targets[0],
+            &QuarantineObservation {
+                exists: true,
+                accessible: true,
+                is_directory: true,
+                identity_matches: true,
+                ..QuarantineObservation::default()
+            },
+            70,
+        )
+        .unwrap();
+        let mut duplicate = item.clone();
+        duplicate.quarantine_path = item
+            .quarantine_path
+            .as_ref()
+            .map(|path| path.to_uppercase());
+        let inventory = summarize_quarantine(vec![item.clone(), duplicate, item], 0, 71);
+        assert_eq!(inventory.captured_count, 3);
+        assert_eq!(inventory.captured_allocated_bytes, 42 * 1024 * 1024);
+        assert_eq!(inventory.captured_logical_bytes, 40 * 1024 * 1024);
     }
 
     #[test]
@@ -1508,6 +2026,14 @@ mod tests {
                 kind: CleanupTargetKind::RustTarget,
                 identity: FileIdentity::from_u64(7, 0x1234),
                 allocated_bytes: 42 * 1024 * 1024,
+                logical_bytes: Some(40 * 1024 * 1024),
+                risk: Some(CandidateRisk::LikelyRegenerable),
+                confidence: Some(Confidence::Medium),
+                evidence: Some("fixture evidence".into()),
+                impact: Some("fixture impact".into()),
+                regeneration: Some("fixture regeneration".into()),
+                limitations: Some("fixture limitations".into()),
+                captured_dir_write_unix_ms: None,
                 quarantine_path: Some(
                     "C:\\Users\\test\\AppData\\Local\\SystemDoctor\\quarantine\\op-1\\00-target"
                         .into(),

@@ -17,6 +17,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # points at `build.devUrl`. Deliberately NOT a default feature, or `tauri dev`
 # would lose hot reload.
 custom-protocol = ["tauri/custom-protocol"]
+# Test-only deterministic pause points for the real process-kill harness. Never
+# enabled by the canonical release build.
+cleanup-faults = []
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }

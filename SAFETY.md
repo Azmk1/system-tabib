@@ -241,6 +241,36 @@ an app-owned same-volume quarantine**. It is a reversible move, not deletion.
     and states that space is not reclaimed until the quarantine is emptied. v1
     has no purge, empty or permanent-delete control.
 
+### 6.3 Quarantine inventory and purge contract (Phase 2D)
+
+1. **Inventory is read-only.** `quarantine_inventory` reads the journal and
+   observes referenced entries from metadata only. It never recurses into a
+   quarantine entry, reads file contents, or moves anything. Its only action is a
+   separate, confirmed restore that reuses the Phase 2C restore path.
+2. **Classification is conservative.** `restored` requires the original path to
+   carry the journal's file identity. A recreated path, a missing entry, a
+   mismatched identity or an interrupted restore where both paths exist is
+   reported as `missing`, `inconsistent` or `uncertain` with no implied repair.
+   `can_restore` is true only when a restore cannot overwrite anything.
+3. **Unknown entries are not adopted.** Quarantine items on disk that no journal
+   operation references are counted and surfaced, never attached to an operation
+   or made restorable.
+4. **One restore at a time.** A restore is synchronous, requires explicit
+   confirmation, is journaled as `restoring` before the rename, and holds a guard
+   that refuses a concurrent restore or a cleanup execution. It never overwrites
+   an existing original path.
+5. **Preview redemption is bound to the scan.** A preview must match its id, the
+   scan root and the scan's finish timestamp, and is consumed once under the lock.
+   An expired preview reports `PreviewExpired`, not a generic refusal.
+6. **Purge is not available.** The `doctor-core::purge` module is a reviewed
+   contract only. No platform adapter, command or UI control invokes it; it cannot
+   be reached from the dashboard, an exported plan or the cleanup preview. Wiring
+   it requires a new review under §13 and its own irreversible-action consent.
+7. **Recovery is proven by termination.** The crash harness kills the real
+   process before and after the quarantine and restore renames and requires the
+   journal, filesystem and inventory to reconcile on restart. A test that only
+   reconstructs state from a persisted record is not accepted as equivalent.
+
 ---
 
 ## 7. App-owned setting: notification snooze

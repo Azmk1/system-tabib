@@ -1,5 +1,147 @@
 # Progress
 
+## Phase 2D — Quarantine inventory, recovery proof and purge contract (implemented 2026-10-31; awaiting review)
+
+Phase 2D adds no second write action. It makes Phase 2C's quarantine accountable:
+every journal-known entry is classified from metadata, a restore is serialized and
+journaled before it starts, and the irreversible purge the quarantine will
+eventually need exists only as a reviewed contract in `doctor-core` with no
+platform, shell or UI binding. A real process-kill harness now exercises capture
+and recovery at four crash points.
+
+### Quarantine inventory
+
+`quarantine_inventory` reads the schema-v1 journal and observes each referenced
+entry without recursing into it and without reading file contents: existence,
+accessibility, directory type, reparse state, file identity, whether the original
+path exists, and whether that path carries the journal's identity. Each entry is
+classified as `captured`, `restored`, `missing`, `inconsistent` or `uncertain`,
+with a sentence of detail and `can_restore` only where a restore would not
+overwrite anything. Entries on disk that no journal operation references are
+counted, never adopted. The result is sorted by capture time and bounded by the
+50-operation journal. The Cleanup panel shows original path, size, age and
+status; restoring an inventory item uses the same two-step confirmation as an
+operation target.
+
+Classification is deliberately conservative. A completed but unrecorded restore
+is reported as `restored` only when the original path carries the journal's file
+identity; a recreated path with a different identity stays `uncertain`. An
+interrupted restore whose quarantine entry survives can be retried; one where
+both paths exist is `inconsistent` and refuses to act. A journal entry recorded
+as `moved` whose quarantine entry cannot be identity-verified is not presented as
+recoverable.
+
+### Authorization and concurrency hardening
+
+- Expiry is its own block reason (`PreviewExpired`) instead of the generic "not
+  checked", so the UI can say the preview went stale without implying the
+  candidate was never observed.
+- Redeeming a preview also compares the scan root and the scan's finish timestamp,
+  not only the preview id, so a preview cannot be replayed against a rescan of the
+  same root.
+- `execute` consumes the preview under the service lock; two simultaneous
+  requests produce exactly one operation.
+- A restore is one synchronous, confirmed, identity-checked handle rename. A
+  `restoring` guard rejects a second restore and rejects execution while it runs,
+  so two reverse renames cannot race.
+- A new scan and dashboard close/Quit each invalidate the in-memory preview.
+
+### Real process-kill recovery
+
+`scripts/crash-cleanup.ps1` builds the shell with the `cleanup-faults` test hook,
+drives disposable fixtures through the shipped UI, kills the real process at a
+deterministic pause, restarts it, and checks the journal, the filesystem and the
+inventory. Final run (`artifacts/p2d-crash-recovery.json`), all five checks true:
+
+| Kill point | Recovered state |
+|---|---|
+| Before quarantine rename | original present, journal `failed`, no move claimed, no silent retry |
+| After quarantine rename | journal `moved` only after identity verification; inventory `captured`; restore returns it |
+| Before restore rename | journal `restore_interrupted`, entry intact and retryable; inventory `uncertain` with retry guidance |
+| After restore rename | inventory `restored` by original identity; journal outcome deliberately not rewritten |
+
+The audit journal was present in every scenario. This replaces the Phase 2C
+limitation that crash behavior was only reconstructed from persisted journal
+records: the process is now actually terminated mid-operation.
+
+### Foreground memory attribution
+
+Phase 2C recorded 482–568 MB open-dashboard peaks and left them unexplained.
+`scripts/measure-foreground-memory.ps1` profiles three release runs by stage and
+by process, plus one six-cycle probe:
+
+| Stage | Host private | WebView2 GPU-process private | JS heap |
+|---|---|---|---|
+| Cold launch | 9.0–9.6 MB | 5.6–116 MB (startup sampling race) | 2.2 MB |
+| Dashboard idle | 10.7–11.9 MB | 102–115 MB | 2.7–2.9 MB |
+| After scan | 10.9–11.9 MB | 156–184 MB | 3.4–3.5 MB |
+| After cleanup preview | 11.3–11.9 MB | 239–246 MB | 3.5–3.6 MB |
+| After restore | 11.3–12.0 MB | 276–307 MB | 3.9–4.1 MB |
+| Second cleanup cycle | 11.5–11.9 MB | 495–528 MB | 3.1–3.3 MB |
+| Cycles 3–6 | 11.9 MB | 414–441 MB (plateau) | — |
+| Dashboard closed | 11.4–12.6 MB | 0 (all children gone) | — |
+
+The host never exceeds 12 MB private, the JS heap stays below 4.3 MB and the DOM
+never exceeds 668 nodes. Growth is confined to WebView2's GPU process and
+plateaus after the second full cycle rather than growing per cycle. No app-side
+leak is present in the measurement; the peak is a software-rasteriser high-water
+mark, recorded as an environmental outlier. Dashboard interactions require the
+DevTools port, so a CDP contribution cannot be excluded and is stated as a
+limitation rather than hidden.
+
+### Purge contract (designed, not exposed)
+
+`doctor-core::purge` is a schema-v1 contract with no platform, shell or UI
+binding. It accepts only a `captured`, freshly re-verified entry; ambiguous
+entries become blocked items rather than silently disappearing. The preview is
+fresh, one-shot, item-bounded (32) and consent-bound; the audit record is bounded
+(50 attempts, 2 MiB) and rejects unknown fields; an in-flight attempt is never
+promoted to success by a crash; cancellation stops between items and reports
+partial truthfully; size estimates saturate. Nothing in this milestone can purge:
+the module is exported from `doctor-core` and unused elsewhere, and the UI still
+states that this build has no purge or permanent-delete action.
+
+### Gates
+
+- `cargo test --workspace`: **224 passed, 0 failed** (54 cleanup-related: 17 core
+  policy, 8 purge contract, 14 platform, 15 shell).
+- `cargo fmt --all -- --check`: clean. `cargo clippy --workspace --all-targets --
+  -D warnings`: clean; the cleanup worker input is bundled into `RunRequest`
+  rather than suppressing `too_many_arguments`.
+- `npm run build`: clean; 300.86 kB JS / 38.10 kB CSS.
+- Canonical `npm run build:release`: clean. Binary 5,398,528 B, SHA-256
+  `50b99e9458f1db2313a99c0626181d06c32d436d60e49aaabdd56225fef2b49f`.
+- 20-cycle lifecycle, final build, two runs (`artifacts/p2d-lifecycle-final.json`,
+  `...final2.json`): both 20/20 passed with no failures.
+- Native tray, final build (`artifacts/p2d-tray-final.json`): passed; menu showed
+  Open Dashboard and Quit System Doctor; reopen 66 ms, ready 890 ms, Quit 220 ms,
+  exit 0, zero WebView2 children.
+- Ten-minute closed-dashboard budget, final build
+  (`artifacts/p2d-idle-budget.json`): **605.6 s uninterrupted**, **0.315 % of one
+  core / 0.0262 % of total**, **12.42 MB private p95 / 12.52 MB max**, **33.25 MB
+  working-set p95**, zero WebView2 processes, reopen 634 ms, 619 samples, 4,805
+  rows, 0 dropped rows, 124 process passes (last 10.1 ms / peak 26.6 ms), store
+  flushes 472 µs avg / 16.6 ms peak, 0 dropped. Budget passed.
+
+### Known limits
+
+- No purge exists, so quarantine still does not reclaim space. The contract is
+  not an authorization and cannot be invoked.
+- Inventory is bounded by the retained journal; quarantine entries older than the
+  journal are reported as an unknown-entry count, never adopted.
+- The crash harness uses a test-hook build; kill points are deterministic pauses,
+  not random power loss or storage failure.
+- Foreground stages require the DevTools port, so a CDP contribution to the GPU
+  high-water mark cannot be excluded.
+- Hosted CI, physical sleep/resume, logoff and the previous WebView2 teardown
+  outliers remain open exactly as recorded in §3.9.
+
+Next bounded milestone (2E, not implemented): bind the purge contract to a
+separate irreversible-action review with its own consent language, per-item size
+and age, an explicit "space is reclaimed now" statement, and a rehearsal against
+a disposable quarantine. Until then the quarantine can only be emptied outside
+the app.
+
 ## Phase 2C — Safe cleanup execution v1 (implemented 2026-10-30; awaiting review)
 
 Phase 2C adds one write action, deliberately narrower than the Phase 3 remediation

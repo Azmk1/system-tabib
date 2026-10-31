@@ -7,6 +7,7 @@ import type {
   ExportedPlan,
   NotificationDashboard,
   PlanValidation,
+  QuarantineInventory,
   RevalidationRecord,
   StoragePlan,
   StoragePlanRequest,
@@ -156,6 +157,13 @@ export async function cancelStorageCleanup(): Promise<CleanupDashboard> {
     throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
   }
   return invoke<CleanupDashboard>('cancel_storage_cleanup');
+}
+
+export async function fetchQuarantineInventory(): Promise<QuarantineInventory> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<QuarantineInventory>('quarantine_inventory');
 }
 
 export async function restoreStorageCleanupTarget(

@@ -4,6 +4,7 @@ import {
   cancelStorageCleanup,
   executeStorageCleanup,
   fetchCleanupStatus,
+  fetchQuarantineInventory,
   previewStorageCleanup,
   restoreStorageCleanupTarget,
 } from '../lib/api';
@@ -15,10 +16,14 @@ import type {
   CleanupOperationState,
   CleanupPreview,
   CleanupTargetOutcome,
+  QuarantineInventory,
+  QuarantineItem,
+  QuarantineStatus,
 } from '../lib/types';
 
 const STATE_LABEL: Record<CleanupOperationState, { label: string; tone: string }> = {
   running: { label: 'in progress', tone: 'warn' },
+  restoring: { label: 'restore in progress', tone: 'warn' },
   completed: { label: 'completed', tone: 'ok' },
   partial: { label: 'partially completed', tone: 'warn' },
   failed: { label: 'failed', tone: 'crit' },
@@ -71,6 +76,14 @@ const KIND_LABEL = {
   node_modules: 'node_modules',
 } as const;
 
+const QUARANTINE_LABEL: Record<QuarantineStatus, { label: string; tone: string }> = {
+  captured: { label: 'captured', tone: 'ok' },
+  restored: { label: 'restored', tone: 'ok' },
+  missing: { label: 'missing', tone: 'crit' },
+  inconsistent: { label: 'inconsistent', tone: 'warn' },
+  uncertain: { label: 'uncertain', tone: 'warn' },
+};
+
 export function CleanupPanel({
   selectedPaths,
   scanRoot,
@@ -88,6 +101,12 @@ export function CleanupPanel({
   const [restorePrompt, setRestorePrompt] = useState<{ operationId: string; path: string } | null>(
     null,
   );
+  const [inventory, setInventory] = useState<QuarantineInventory | null>(null);
+  const [inventoryBusy, setInventoryBusy] = useState(false);
+  const [inventoryPrompt, setInventoryPrompt] = useState<{
+    operationId: string;
+    path: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0);
 
@@ -98,6 +117,21 @@ export function CleanupPanel({
     setConsent(false);
     setError(null);
   }, [signature]);
+
+  useEffect(() => {
+    let stopped = false;
+    void (async () => {
+      try {
+        const next = await fetchQuarantineInventory();
+        if (!stopped) setInventory(next);
+      } catch (reason) {
+        if (!stopped) setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [epoch]);
 
   useEffect(() => {
     let stopped = false;
@@ -162,6 +196,39 @@ export function CleanupPanel({
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setCancelling(false);
+    }
+  };
+
+  const refreshInventory = async () => {
+    setInventoryBusy(true);
+    try {
+      setInventory(await fetchQuarantineInventory());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setInventoryBusy(false);
+    }
+  };
+
+  const confirmInventoryRestore = async () => {
+    if (!inventoryPrompt) return;
+    const key = `${inventoryPrompt.operationId}\n${inventoryPrompt.path}`;
+    setRestoring(key);
+    setError(null);
+    try {
+      setStatus(
+        await restoreStorageCleanupTarget(
+          inventoryPrompt.operationId,
+          inventoryPrompt.path,
+          true,
+        ),
+      );
+      setInventoryPrompt(null);
+      setEpoch((value) => value + 1);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setRestoring(null);
     }
   };
 
@@ -413,6 +480,76 @@ export function CleanupPanel({
         </div>
       ) : null}
 
+      <div className="storage__inventory" aria-label="Quarantine inventory">
+        <div className="storage__section-head">
+          <h4 className="storage__title">Quarantine inventory</h4>
+          <button
+            type="button"
+            className="storage__button storage__button--ghost storage__button--small"
+            disabled={inventoryBusy}
+            onClick={() => void refreshInventory()}
+          >
+            {inventoryBusy ? 'Checking…' : 'Refresh'}
+          </button>
+        </div>
+        {inventory ? (
+          <>
+            <p className="storage__cleanup-summary">
+              <span>
+                <strong>{inventory.capturedCount}</strong> captured ·{' '}
+                <strong>{inventory.restoredCount}</strong> restored ·{' '}
+                <strong>{inventory.missingCount}</strong> missing ·{' '}
+                <strong>{inventory.inconsistentCount}</strong> inconsistent ·{' '}
+                <strong>{inventory.uncertainCount}</strong> uncertain
+              </span>
+              <span>
+                Est. captured {formatBytes(inventory.capturedAllocatedBytes)} · not reclaimed
+              </span>
+            </p>
+            <p className="storage__hint">
+              Verified {new Date(inventory.generatedAtUnixMs).toLocaleString()} · metadata only,
+              no recursive content inspection.
+              {inventory.capturedLogicalBytes > 0
+                ? ` Logical recorded: ${formatBytes(inventory.capturedLogicalBytes)}.`
+                : ''}
+            </p>
+            {inventory.detail ? <p className="storage__hint">{inventory.detail}</p> : null}
+            {inventory.items.length > 0 ? (
+              <ul className="storage__inventory-list">
+                {inventory.items.map((item) => (
+                  <InventoryRow
+                    key={`${item.operationId}\n${item.path}`}
+                    item={item}
+                    restoring={restoring}
+                    prompted={
+                      inventoryPrompt?.operationId === item.operationId &&
+                      inventoryPrompt.path === item.path
+                    }
+                    onPrompt={() =>
+                      setInventoryPrompt({ operationId: item.operationId, path: item.path })
+                    }
+                    onCancelPrompt={() => setInventoryPrompt(null)}
+                    onConfirm={() => void confirmInventoryRestore()}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <p className="storage__hint">No journal-known quarantine items yet.</p>
+            )}
+            <details className="storage__plan-limits">
+              <summary>Inventory limitations</summary>
+              <ul className="storage__issues">
+                {inventory.limitations.map((limitation) => (
+                  <li key={limitation}>{limitation}</li>
+                ))}
+              </ul>
+            </details>
+          </>
+        ) : (
+          <p className="storage__hint">Quarantine inventory is unavailable.</p>
+        )}
+      </div>
+
       {operations.length > 0 ? (
         <div className="storage__audit">
           <div className="storage__section-head">
@@ -442,6 +579,139 @@ export function CleanupPanel({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function InventoryRow({
+  item,
+  restoring,
+  prompted,
+  onPrompt,
+  onCancelPrompt,
+  onConfirm,
+}: {
+  item: QuarantineItem;
+  restoring: string | null;
+  prompted: boolean;
+  onPrompt: () => void;
+  onCancelPrompt: () => void;
+  onConfirm: () => void;
+}) {
+  const status = QUARANTINE_LABEL[item.status];
+  const operation = STATE_LABEL[item.operationState];
+  const key = `${item.operationId}\n${item.path}`;
+  return (
+    <li className={`storage__inventory-item storage__inventory-item--${item.status}`}>
+      <details className="storage__operation">
+        <summary>
+          <span className={`storage__tag storage__tag--${status.tone}`}>{status.label}</span>
+          <span className="storage__candidate-name">{item.path}</span>
+          <span className="storage__row-size">{formatBytes(item.allocatedBytes)}</span>
+        </summary>
+        <div className="storage__operation-body">
+          <p className="storage__hint">{item.detail}</p>
+          <dl className="storage__cleanup-detail">
+            <dt>Original path</dt>
+            <dd>{item.path}</dd>
+            <dt>Quarantine</dt>
+            <dd>{item.quarantinePath ?? 'not recorded'}</dd>
+            <dt>Identity</dt>
+            <dd>
+              volume {item.identity.volumeSerial.toString(16)} · file {item.identity.fileId}
+            </dd>
+            <dt>Captured</dt>
+            <dd>
+              {item.capturedAtUnixMs
+                ? new Date(item.capturedAtUnixMs).toLocaleString()
+                : 'not recorded'}
+            </dd>
+            <dt>Restored</dt>
+            <dd>
+              {item.restoredAtUnixMs
+                ? new Date(item.restoredAtUnixMs).toLocaleString()
+                : 'not restored'}
+            </dd>
+            <dt>Sizes</dt>
+            <dd>
+              {formatBytes(item.allocatedBytes)} allocated estimate ·{' '}
+              {item.logicalBytes === null
+                ? 'logical size not recorded for this capture'
+                : `${formatBytes(item.logicalBytes)} logical`}
+            </dd>
+            <dt>Classification</dt>
+            <dd>
+              {KIND_LABEL[item.kind]}
+              {item.risk ? ` · ${item.risk.replaceAll('_', ' ')}` : ''}
+              {item.confidence ? ` · ${item.confidence} confidence` : ''}
+            </dd>
+            <dt>Journal</dt>
+            <dd>
+              operation {item.operationId} · {operation.label} · target {item.outcome}
+            </dd>
+            <dt>Last verified</dt>
+            <dd>{new Date(item.lastVerifiedAtUnixMs).toLocaleString()}</dd>
+            {item.evidence ? (
+              <>
+                <dt>Evidence</dt>
+                <dd>{item.evidence}</dd>
+              </>
+            ) : null}
+            {item.impact ? (
+              <>
+                <dt>If removed</dt>
+                <dd>{item.impact}</dd>
+              </>
+            ) : null}
+            {item.regeneration ? (
+              <>
+                <dt>Regeneration</dt>
+                <dd>{item.regeneration}</dd>
+              </>
+            ) : null}
+            {item.limitations ? (
+              <>
+                <dt>Limitations</dt>
+                <dd>{item.limitations}</dd>
+              </>
+            ) : null}
+          </dl>
+          <p className="storage__hint">{item.note}</p>
+          {prompted ? (
+            <div className="storage__consent storage__consent--restore">
+              <span>
+                Restore this directory only if the original path is still free. Restore will refuse
+                to overwrite an existing path.
+              </span>
+              <button
+                type="button"
+                className="storage__button storage__button--danger"
+                disabled={restoring === key}
+                onClick={onConfirm}
+              >
+                {restoring === key ? 'Restoring…' : 'Confirm restore'}
+              </button>
+              <button
+                type="button"
+                className="storage__button storage__button--ghost"
+                disabled={restoring === key}
+                onClick={onCancelPrompt}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : item.canRestore ? (
+            <button
+              type="button"
+              className="storage__button storage__button--ghost storage__button--small"
+              disabled={restoring !== null}
+              onClick={onPrompt}
+            >
+              Restore…
+            </button>
+          ) : null}
+        </div>
+      </details>
+    </li>
   );
 }
 

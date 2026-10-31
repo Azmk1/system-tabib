@@ -597,6 +597,7 @@ export interface CleanupPreview {
 
 export type CleanupOperationState =
   | 'running'
+  | 'restoring'
   | 'completed'
   | 'partial'
   | 'failed'
@@ -620,6 +621,14 @@ export interface CleanupTargetRecord {
   kind: CleanupTargetKind;
   identity: FileIdentity;
   allocatedBytes: number;
+  logicalBytes: number | null;
+  risk: CandidateRisk | null;
+  confidence: StorageConfidence | null;
+  evidence: string | null;
+  impact: string | null;
+  regeneration: string | null;
+  limitations: string | null;
+  capturedDirWriteUnixMs: number | null;
   quarantinePath: string | null;
   outcome: CleanupTargetOutcome;
   note: string;
@@ -658,4 +667,53 @@ export interface CleanupDashboard {
   active: CleanupProgress | null;
   operations: CleanupOperation[];
   recoveryRoot: string;
+}
+
+export type QuarantineStatus =
+  | 'captured'
+  | 'restored'
+  | 'missing'
+  | 'inconsistent'
+  | 'uncertain';
+
+export interface QuarantineItem {
+  operationId: string;
+  operationState: CleanupOperationState;
+  operationCreatedAtUnixMs: number;
+  operationFinishedAtUnixMs: number | null;
+  path: string;
+  kind: CleanupTargetKind;
+  identity: FileIdentity;
+  logicalBytes: number | null;
+  allocatedBytes: number;
+  quarantinePath: string | null;
+  outcome: CleanupTargetOutcome;
+  note: string;
+  capturedAtUnixMs: number | null;
+  restoredAtUnixMs: number | null;
+  risk: CandidateRisk | null;
+  confidence: StorageConfidence | null;
+  evidence: string | null;
+  impact: string | null;
+  regeneration: string | null;
+  limitations: string | null;
+  status: QuarantineStatus;
+  detail: string;
+  canRestore: boolean;
+  lastVerifiedAtUnixMs: number;
+}
+
+export interface QuarantineInventory {
+  generatedAtUnixMs: number;
+  items: QuarantineItem[];
+  capturedCount: number;
+  restoredCount: number;
+  missingCount: number;
+  inconsistentCount: number;
+  uncertainCount: number;
+  capturedAllocatedBytes: number;
+  capturedLogicalBytes: number;
+  unknownEntryCount: number;
+  limitations: string[];
+  detail: string | null;
 }

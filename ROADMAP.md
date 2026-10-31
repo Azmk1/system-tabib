@@ -213,6 +213,14 @@ Delivered:
   restore. Only Rust `target` and Node.js `node_modules` are allowlisted; there is
   no permanent deletion, purge, elevation or automatic cleanup. Controlled fixture
   evidence is in `PROGRESS.md` §3.10. Quarantine purge is deliberately deferred.
+- ☑ **Quarantine inventory and recovery proof (Phase 2D, 2026-10-31):** read-only,
+  metadata-only inventory of every journal-known quarantine entry with
+  conservative `captured`/`restored`/`missing`/`inconsistent`/`uncertain`
+  classification and confirmed restore; preview redemption bound to the scan
+  root and finish time; serialized restores; a real process-kill harness across
+  four crash points; foreground memory attributed per process; and a bounded
+  purge contract in `doctor-core` that is deliberately not exposed. No purge,
+  deletion or space reclamation exists yet. Details in `PROGRESS.md`.
 
 Scope (remaining):
 

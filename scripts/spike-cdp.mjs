@@ -273,7 +273,7 @@ const EXPRESSIONS = {
   cleanupNewestRestorable: `(() => {
     const panel = document.getElementById('storage-investigator');
     if (!panel) return 'not-open';
-    const operation = panel.querySelector('.storage__operation');
+    const operation = panel.querySelector('.storage__audit .storage__operation');
     if (!operation) return 'missing';
     operation.open = true;
     return String(Array.from(operation.querySelectorAll('button')).filter((entry) =>
@@ -283,7 +283,7 @@ const EXPRESSIONS = {
   cleanupRestorePrompt: `(() => {
     const panel = document.getElementById('storage-investigator');
     if (!panel) return 'not-open';
-    const operations = Array.from(panel.querySelectorAll('.storage__operation'));
+    const operations = Array.from(panel.querySelectorAll('.storage__audit .storage__operation'));
     if (operations.length === 0) return 'missing';
     // Operations render newest first. Pick the newest operation that still has
     // a restorable target rather than an older journal entry with leftovers.
@@ -358,6 +358,24 @@ const EXPRESSIONS = {
     };
   })())`,
   cleanupRaw: `window.__TAURI_INTERNALS__.invoke('storage_cleanup_status').then((state) => JSON.stringify(state))`,
+  quarantineInventory: `window.__TAURI_INTERNALS__.invoke('quarantine_inventory').then((state) => JSON.stringify(state))`,
+  inventoryUi: `JSON.stringify((() => {
+    const panel = document.getElementById('storage-investigator');
+    if (!panel) return { mounted: false };
+    const text = (selector) => (panel.querySelector(selector)?.innerText ?? '').replace(/\\s+/g, ' ').trim();
+    return {
+      mounted: true,
+      rows: Array.from(panel.querySelectorAll('.storage__inventory-item')).map((entry) => ({
+        status: (entry.querySelector('summary .storage__tag')?.textContent ?? '').trim(),
+        name: (entry.querySelector('summary .storage__candidate-name')?.textContent ?? '').trim(),
+        detail: (entry.querySelector('.storage__hint')?.textContent ?? '').trim(),
+        buttons: Array.from(entry.querySelectorAll('button')).map((button) => (button.textContent ?? '').trim())
+      })),
+      summary: text('.storage__inventory .storage__cleanup-summary'),
+      limitations: text('.storage__inventory .storage__plan-limits'),
+      error: text('.notify__error')
+    };
+  })())`,
   cleanupOperationHtml: `JSON.stringify(Array.from(document.querySelectorAll('.storage__operation')).map((entry) => ({
     open: entry.open,
     buttons: Array.from(entry.querySelectorAll('button')).map((button) => (button.textContent ?? '').trim()),

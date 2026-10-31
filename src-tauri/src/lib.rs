@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cleanup::CleanupService;
-use doctor_core::cleanup::{CleanupDashboard, CleanupPreview};
+use doctor_core::cleanup::{CleanupDashboard, CleanupPreview, QuarantineInventory};
 use doctor_core::storage::{ScanResult, ScanState, StorageStatus};
 use doctor_core::storage_plan::{
     PlanValidation, RevalidationRecord, StoragePlan, StoragePlanRequest, build_storage_plan,
@@ -384,6 +384,11 @@ fn storage_cleanup_status(app: AppHandle) -> CleanupDashboard {
 #[tauri::command]
 fn cancel_storage_cleanup(app: AppHandle) -> CleanupDashboard {
     app.state::<CleanupService>().cancel()
+}
+
+#[tauri::command]
+fn quarantine_inventory(app: AppHandle) -> Result<QuarantineInventory, String> {
+    app.state::<CleanupService>().inventory()
 }
 
 #[tauri::command]
@@ -753,6 +758,7 @@ pub fn run() {
             execute_storage_cleanup,
             storage_cleanup_status,
             cancel_storage_cleanup,
+            quarantine_inventory,
             restore_storage_cleanup_target,
             quit_app
         ])

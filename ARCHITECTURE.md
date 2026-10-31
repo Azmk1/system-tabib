@@ -792,6 +792,46 @@ path or the absence of both is recorded explicitly. The UI calls the result
 not reclaimed until the quarantine is emptied; v1 has no purge or permanent-
 delete control.
 
+### 8.4 Quarantine inventory and recovery proof (Phase 2D)
+
+Phase 2D adds no second filesystem action. `quarantine_inventory` reads the
+schema-v1 journal and observes each referenced quarantine entry from metadata
+only: it never recurses into the entry and never reads file contents. It records
+existence, accessibility, directory type, reparse state, file identity, whether
+the original path exists, and whether that path carries the journal's identity.
+`classify_quarantine_target` turns that into `captured`, `restored`, `missing`,
+`inconsistent` or `uncertain`, plus a detail sentence and `can_restore` only when
+a restore would not overwrite anything. The classification is conservative: a
+recreated original path with a different identity is not called restored, and a
+journal entry whose quarantine identity cannot be verified is not called
+recoverable. Unknown entries found on disk are counted, not adopted into the
+journal. Output is sorted by capture time and bounded by the 50-operation
+journal; the Cleanup panel renders status, path, size and age and restores an
+inventory item through the same confirmed command as an operation target.
+
+Redeeming a preview is bound to the preview id, the scan root and the scan's
+finish timestamp, and consumes the preview under the service lock. Expiry has its
+own `PreviewExpired` reason. Restore is a single synchronous, confirmed,
+identity-checked handle rename with a `restoring` guard: a second restore is
+refused, execution is refused while a restore runs, and the journal is written to
+`restoring` before the rename so an interruption is explainable. A new scan and
+dashboard close/Quit invalidate the in-memory preview.
+
+The `purge` module in `doctor-core` is a versioned contract for the irreversible
+follow-up the quarantine eventually needs, but it is not exposed: no platform
+adapter, Tauri command or UI control calls it. It accepts only freshly verified
+`captured` entries, converts anything ambiguous into a visible blocked item,
+requires a fresh one-shot consent-bound preview, writes a bounded audit record,
+never promotes an interrupted attempt to success, and reports cancellation as
+partial truthfully. Reading the module is not authorization to run it.
+
+Recovery is now proven by killing the real process. `scripts/crash-cleanup.ps1`
+builds with the `cleanup-faults` test hook, drives disposable fixtures through
+the shipped UI, terminates the process at four deterministic points (before and
+after the quarantine rename, before and after the restore rename), restarts it,
+and verifies the journal, filesystem and inventory. All four reconcile as
+documented in `PROGRESS.md`.
+
 ---
 
 ## 9. Security posture (Phase 3, read-only first)
@@ -1038,6 +1078,17 @@ Open/Quit passed: reopen 58 ms, Quit 650 ms, exit 0, 0 WebView2 survivors. Full
 evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.8.
 
 ---
+
+**Foreground cleanup memory (2026-10-30, release build, three runs plus a six-cycle
+probe):** the host Rust process never exceeded **12.0 MB private** and the JS heap
+stayed at **2.2–4.3 MB** over 295–668 DOM nodes. The 482–568 MB Phase 2C peak is
+confined to WebView2's **GPU process** (102–115 MB at dashboard idle, 239–246 MB
+after a cleanup preview, 495–528 MB on the second full cycle, then a 414–441 MB
+plateau across cycles 3–6). Closing the dashboard released every WebView2 child
+(tree back to 11.4–12.6 MB). No per-cycle growth was observed, so this is recorded
+as a software-rasteriser high-water mark and an environmental outlier, not an
+app-side leak. All interactive stages require the DevTools port, so a CDP
+contribution cannot be excluded; that limitation is published with the numbers.
 
 ## 14. Test strategy
 

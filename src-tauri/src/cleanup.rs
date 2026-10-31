@@ -16,14 +16,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use doctor_core::cleanup::{
     CleanupDashboard, CleanupJournal, CleanupObservation, CleanupOperation, CleanupOperationState,
     CleanupPreview, CleanupPreviewInput, CleanupPreviewTarget, CleanupProgress,
-    CleanupRecoveryInfo, CleanupTargetOutcome, CleanupTargetRecord, allowlisted_cleanup_kind,
-    build_cleanup_preview, evaluate_cleanup_target, journal_from_json, journal_to_json,
-    prune_journal, reconcile_interrupted_journal, validate_cleanup_redeem,
+    CleanupRecoveryInfo, CleanupTargetOutcome, CleanupTargetRecord, QuarantineInventory,
+    allowlisted_cleanup_kind, build_cleanup_preview, classify_quarantine_target,
+    evaluate_cleanup_target, journal_from_json, journal_to_json, prune_journal,
+    reconcile_interrupted_journal, summarize_quarantine, validate_cleanup_redeem,
 };
 use doctor_core::storage::{Classification, RegenerationEffort, ScanResult, StorageCandidate};
 use doctor_platform::{
-    available_bytes, inspect_target, planned_quarantine_path, quarantine_target, restore_target,
-    verify_quarantine_target,
+    available_bytes, count_unknown_quarantine_entries, inspect_quarantine_entry, inspect_target,
+    planned_quarantine_path, quarantine_target, restore_target, verify_quarantine_target,
 };
 use tauri::{AppHandle, Manager};
 
@@ -51,10 +52,26 @@ struct IssuedPreview {
     targets: Vec<CleanupPreviewTarget>,
 }
 
+/// Everything one cleanup worker needs. Passed by value so the thread does not
+/// borrow the service state.
+struct RunRequest {
+    operation_id: String,
+    root: PathBuf,
+    recovery_root: PathBuf,
+    targets: Vec<CleanupPreviewTarget>,
+    cancel: Arc<AtomicBool>,
+    start_gate: Arc<Mutex<()>>,
+    progress: Arc<Mutex<CleanupProgress>>,
+}
+
 struct RunHandle {
     operation_id: String,
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<CleanupProgress>>,
+    /// Serialises "may a target start now?" against cancellation. If `cancel`
+    /// returns, the worker has either already passed the gate (target in
+    /// flight) or will see the flag and not start another one.
+    start_gate: Arc<Mutex<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -70,6 +87,10 @@ impl RunHandle {
 
 impl CleanupService {
     pub fn start(app: &AppHandle) -> Self {
+        #[cfg(feature = "cleanup-faults")]
+        if let Some(directory) = std::env::var_os("SYSTEM_DOCTOR_CLEANUP_DATA_DIR") {
+            return Self::from_base(PathBuf::from(directory));
+        }
         let base = app
             .path()
             .app_local_data_dir()
@@ -290,6 +311,14 @@ impl CleanupService {
                     kind: target.kind,
                     identity: target.identity.clone(),
                     allocated_bytes: target.allocated_bytes,
+                    logical_bytes: Some(target.logical_bytes),
+                    risk: Some(target.risk),
+                    confidence: Some(target.confidence),
+                    evidence: Some(target.evidence.clone()),
+                    impact: Some(target.impact.clone()),
+                    regeneration: Some(target.regeneration.clone()),
+                    limitations: Some(target.limitations.clone()),
+                    captured_dir_write_unix_ms: None,
                     quarantine_path: None,
                     outcome: CleanupTargetOutcome::Pending,
                     note: "Waiting to start.".into(),
@@ -323,32 +352,30 @@ impl CleanupService {
             cancel_requested: false,
         }));
         let cancel = Arc::new(AtomicBool::new(false));
+        let start_gate = Arc::new(Mutex::new(()));
         inner.run = Some(RunHandle {
             operation_id: operation_id.clone(),
             cancel: Arc::clone(&cancel),
             progress: Arc::clone(&progress),
+            start_gate: Arc::clone(&start_gate),
             thread: None,
         });
-        let recovery_root = inner.recovery_root.clone();
-        let root = PathBuf::from(&scan.root);
-        let targets = issued.targets;
+        let request = RunRequest {
+            operation_id: operation_id.clone(),
+            root: PathBuf::from(&scan.root),
+            recovery_root: inner.recovery_root.clone(),
+            targets: issued.targets,
+            cancel,
+            start_gate,
+            progress,
+        };
         let service = self.clone();
-        let worker_operation_id = operation_id.clone();
         drop(inner);
 
         let spawned = thread::Builder::new()
             .name("doctor-cleanup".into())
             .stack_size(2 * 1024 * 1024)
-            .spawn(move || {
-                service.run_operation(
-                    worker_operation_id,
-                    root,
-                    recovery_root,
-                    targets,
-                    cancel,
-                    progress,
-                );
-            });
+            .spawn(move || service.run_operation(request));
         match spawned {
             Ok(handle) => {
                 let mut inner = self.lock();
@@ -380,22 +407,88 @@ impl CleanupService {
     }
 
     pub fn cancel(&self) -> CleanupDashboard {
-        let mut inner = self.lock();
-        if let Some(run) = &inner.run {
-            run.cancel.store(true, Ordering::Relaxed);
-            let mut progress = run
-                .progress
+        let target = {
+            let inner = self.lock();
+            inner.run.as_ref().map(|run| {
+                (
+                    Arc::clone(&run.start_gate),
+                    Arc::clone(&run.cancel),
+                    Arc::clone(&run.progress),
+                )
+            })
+        };
+        if let Some((gate, cancel, progress)) = target {
+            // Acquire the start gate before publishing the flag. Once this
+            // returns, the worker cannot cross the gate for a new target
+            // without seeing cancellation; a target already past the gate is
+            // explicitly in flight.
+            let _gate = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            cancel.store(true, Ordering::Relaxed);
+            progress
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            progress.cancel_requested = true;
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .cancel_requested = true;
         }
-        self.dashboard_locked(&mut inner)
+        self.status()
     }
 
     pub fn status(&self) -> CleanupDashboard {
         let mut inner = self.lock();
         self.reap_finished(&mut inner);
         self.dashboard_locked(&mut inner)
+    }
+
+    /// Read-only inventory of journal-known quarantine entries. Metadata only;
+    /// it never walks unknown directories and never changes the journal.
+    pub fn inventory(&self) -> Result<QuarantineInventory, String> {
+        let (journal, recovery_root, generated_at) = {
+            let mut inner = self.lock();
+            self.reap_finished(&mut inner);
+            if let Some(error) = &inner.journal_error {
+                return Err(error.clone());
+            }
+            if let Some(error) = &inner.recovery_error {
+                return Err(error.clone());
+            }
+            (inner.journal.clone(), inner.recovery_root.clone(), now_ms())
+        };
+
+        let known_ids: BTreeSet<String> = journal
+            .operations
+            .iter()
+            .map(|operation| operation.id.clone())
+            .collect();
+        let mut items = Vec::new();
+        for operation in &journal.operations {
+            for target in &operation.targets {
+                if !target.outcome.is_quarantine_tracked() {
+                    continue;
+                }
+                let observation = match target.quarantine_path.as_deref() {
+                    Some(quarantine) => inspect_quarantine_entry(
+                        &recovery_root,
+                        Path::new(quarantine),
+                        &Path::new(&operation.scan_root).join(&target.path),
+                        &target.identity,
+                        target.captured_dir_write_unix_ms,
+                    ),
+                    None => Default::default(),
+                };
+                if let Some(item) =
+                    classify_quarantine_target(operation, target, &observation, generated_at)
+                {
+                    items.push(item);
+                }
+            }
+        }
+        items.sort_by(|left, right| {
+            left.captured_at_unix_ms
+                .cmp(&right.captured_at_unix_ms)
+                .then_with(|| left.operation_id.cmp(&right.operation_id))
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        let unknown = count_unknown_quarantine_entries(&recovery_root, &known_ids);
+        Ok(summarize_quarantine(items, unknown, generated_at))
     }
 
     pub fn restore(
@@ -408,7 +501,17 @@ impl CleanupService {
         if !confirmed {
             return Err("explicit confirmation is required to restore a quarantine entry".into());
         }
-        let (operation_index, target_index, root, quarantine, identity, recovery_root) = {
+        let (
+            operation_index,
+            target_index,
+            root,
+            quarantine,
+            identity,
+            recovery_root,
+            was_interrupted,
+            previous_state,
+            previous_finished_at,
+        ) = {
             let mut inner = self.lock();
             if let Some(error) = &inner.journal_error {
                 return Err(error.clone());
@@ -434,9 +537,12 @@ impl CleanupService {
             let (root, quarantine, identity, recovery_root) = {
                 let operation = &inner.journal.operations[operation_index];
                 let target = &operation.targets[target_index];
-                if target.outcome != CleanupTargetOutcome::Moved {
+                if !matches!(
+                    target.outcome,
+                    CleanupTargetOutcome::Moved | CleanupTargetOutcome::RestoreInterrupted
+                ) {
                     return Err(format!(
-                        "only an identity-verified moved target can be restored (current state: {})",
+                        "only an identity-verified moved or interrupted-restore target can be restored (current state: {})",
                         target.outcome.label()
                     ));
                 }
@@ -454,13 +560,25 @@ impl CleanupService {
                     current_recovery_root,
                 )
             };
+            let was_interrupted = inner.journal.operations[operation_index].targets[target_index]
+                .outcome
+                == CleanupTargetOutcome::RestoreInterrupted;
+            let previous_state = inner.journal.operations[operation_index].state;
+            let previous_finished_at =
+                inner.journal.operations[operation_index].finished_at_unix_ms;
             {
-                let target = &mut inner.journal.operations[operation_index].targets[target_index];
+                let operation = &mut inner.journal.operations[operation_index];
+                operation.state = CleanupOperationState::Restoring;
+                operation.finished_at_unix_ms = None;
+                let target = &mut operation.targets[target_index];
                 target.outcome = CleanupTargetOutcome::Restoring;
                 target.note = "Restore is in progress.".into();
             }
             if let Err(error) = save_locked(&mut inner) {
-                let target = &mut inner.journal.operations[operation_index].targets[target_index];
+                let operation = &mut inner.journal.operations[operation_index];
+                operation.state = previous_state;
+                operation.finished_at_unix_ms = previous_finished_at;
+                let target = &mut operation.targets[target_index];
                 target.outcome = CleanupTargetOutcome::Moved;
                 target.note =
                     "Restore was not started because the audit journal could not be updated."
@@ -475,11 +593,21 @@ impl CleanupService {
                 quarantine,
                 identity,
                 recovery_root,
+                was_interrupted,
+                previous_state,
+                previous_finished_at,
             )
         };
 
+        fault_trace("restore: before pause");
+        fault_pause("before-restore", &quarantine);
         let result = restore_target(&root, relative, &quarantine, &identity, &recovery_root);
+        fault_trace("restore: rename returned");
+        if result.is_ok() {
+            fault_pause("after-restore", &root.join(relative));
+        }
         let mut inner = self.lock();
+        fault_trace("restore: lock reacquired");
         inner.restoring = false;
         {
             let operation = &mut inner.journal.operations[operation_index];
@@ -496,16 +624,23 @@ impl CleanupService {
                         .all(|target| target.outcome == CleanupTargetOutcome::Restored)
                     {
                         operation.state = CleanupOperationState::Recovered;
+                        operation.finished_at_unix_ms = Some(now_unix_ms);
                         operation.note =
                             Some("All moved targets were restored to their original paths.".into());
+                    } else {
+                        operation.state = previous_state;
+                        operation.finished_at_unix_ms = previous_finished_at;
                     }
                 }
                 Err(failure) => {
-                    target.outcome = if failure.message.contains("verification failed") {
-                        CleanupTargetOutcome::RestoreInterrupted
-                    } else {
-                        CleanupTargetOutcome::Moved
-                    };
+                    operation.state = previous_state;
+                    operation.finished_at_unix_ms = previous_finished_at;
+                    target.outcome =
+                        if failure.message.contains("verification failed") || was_interrupted {
+                            CleanupTargetOutcome::RestoreInterrupted
+                        } else {
+                            CleanupTargetOutcome::Moved
+                        };
                     target.note = format!("Restore failed: {}", failure.message);
                 }
             }
@@ -514,6 +649,8 @@ impl CleanupService {
             inner.journal_error = Some(format!(
                 "The restore outcome could not be recorded in the audit journal: {error}"
             ));
+        } else {
+            fault_trace("restore: journal saved");
         }
         result.map_err(|failure| failure.message)?;
         Ok(self.dashboard_locked(&mut inner))
@@ -524,7 +661,11 @@ impl CleanupService {
     }
 
     pub fn shutdown(&self) {
-        let run = self.lock().run.take();
+        let (run, _) = {
+            let mut inner = self.lock();
+            inner.preview = None;
+            (inner.run.take(), ())
+        };
         if let Some(mut run) = run {
             run.cancel.store(true, Ordering::Relaxed);
             if let Some(handle) = run.thread.take() {
@@ -533,15 +674,16 @@ impl CleanupService {
         }
     }
 
-    fn run_operation(
-        &self,
-        operation_id: String,
-        root: PathBuf,
-        recovery_root: PathBuf,
-        targets: Vec<CleanupPreviewTarget>,
-        cancel: Arc<AtomicBool>,
-        progress: Arc<Mutex<CleanupProgress>>,
-    ) {
+    fn run_operation(&self, request: RunRequest) {
+        let RunRequest {
+            operation_id,
+            root,
+            recovery_root,
+            targets,
+            cancel,
+            start_gate,
+            progress,
+        } = request;
         let root_text = root.display().to_string();
         let mut stopped = false;
         let mut cancelled = false;
@@ -575,10 +717,20 @@ impl CleanupService {
             }
             let planned =
                 planned_quarantine_path(&recovery_root, &operation_id, index, target.kind);
+            let _gate = start_gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                stopped = true;
+                break;
+            }
             if !self.mark_moving(&operation_id, &target.path, &planned) {
                 stopped = true;
                 break;
             }
+            drop(_gate);
+            fault_pause("before-move", &root.join(&target.path));
             match quarantine_target(
                 &root,
                 &target.path,
@@ -590,11 +742,13 @@ impl CleanupService {
             ) {
                 Ok(movement) => {
                     moved += 1;
+                    fault_pause("after-move", &movement.quarantine_path);
                     if !self.complete_move(
                         &operation_id,
                         &target.path,
                         &movement.quarantine_path,
                         movement.moved_at_unix_ms,
+                        movement.captured_dir_write_unix_ms,
                         movement.note,
                     ) {
                         stopped = true;
@@ -729,6 +883,7 @@ impl CleanupService {
         path: &str,
         quarantine: &Path,
         moved_at: u64,
+        captured_dir_write_unix_ms: Option<u64>,
         note: String,
     ) -> bool {
         let mut inner = self.lock();
@@ -753,6 +908,7 @@ impl CleanupService {
         target.outcome = CleanupTargetOutcome::Moved;
         target.quarantine_path = Some(quarantine.display().to_string());
         target.moved_at_unix_ms = Some(moved_at);
+        target.captured_dir_write_unix_ms = captured_dir_write_unix_ms;
         target.note = note;
         if let Err(error) = save_locked(&mut inner) {
             inner.journal_error = Some(format!(
@@ -999,6 +1155,39 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
 }
+
+#[cfg(feature = "cleanup-faults")]
+fn fault_pause(stage: &str, path: &Path) {
+    let Some(directory) = std::env::var_os("SYSTEM_DOCTOR_CLEANUP_FAULT_DIR") else {
+        return;
+    };
+    let directory = PathBuf::from(directory);
+    let _ = std::fs::create_dir_all(&directory);
+    let marker = directory.join(format!("{stage}.ready"));
+    let _ = std::fs::write(&marker, path.display().to_string());
+    // The harness either kills the process here or advances one pause by
+    // creating `continue`. Consume the marker so the next pause still stops.
+    // If the harness does neither, do not hang forever.
+    let continue_path = directory.join("continue");
+    for _ in 0..2_400 {
+        if continue_path.exists() {
+            let _ = std::fs::remove_file(&continue_path);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(feature = "cleanup-faults")]
+fn fault_trace(stage: &str) {
+    eprintln!("system-doctor-cleanup: {stage}");
+}
+
+#[cfg(not(feature = "cleanup-faults"))]
+fn fault_pause(_stage: &str, _path: &Path) {}
+
+#[cfg(not(feature = "cleanup-faults"))]
+fn fault_trace(_stage: &str) {}
 
 #[path = "cleanup_tests.rs"]
 #[cfg(test)]

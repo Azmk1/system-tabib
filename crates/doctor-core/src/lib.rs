@@ -25,6 +25,7 @@ pub mod metrics;
 pub mod notifications;
 pub mod process_rules;
 pub mod processes;
+pub mod purge;
 pub mod rules;
 pub mod service;
 pub mod storage;

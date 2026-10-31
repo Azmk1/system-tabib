@@ -1138,3 +1138,77 @@ action and must not reuse this preview as authorization. The journal and
 quarantine are bounded by the operation limit rather than by disk size; a
 quarantine that grows without a future purge is an explicit limitation, not a
 hidden cleanup success.
+
+## ADR-049 — Quarantine inventory is metadata-only and classifies conservatively
+
+**Context.** Phase 2C could move and restore, but the only way to see what was in
+the quarantine was to read the operation list. Users need to know which entries
+are still recoverable, which were already restored, and which are ambiguous after
+a crash. Reading or hashing quarantined contents would turn an accountability view
+into a second, potentially expensive scan of untrusted data.
+
+**Decision.** Inventory reads the journal and observes each referenced entry with
+metadata only: existence, accessibility, directory type, reparse state, file
+identity, and the original path's existence and identity. It never recurses into
+the entry and never reads file contents. `classify_quarantine_target` maps that
+observation to `captured`, `restored`, `missing`, `inconsistent` or `uncertain`,
+and sets `can_restore` only when a restore would not overwrite anything. Unknown
+entries on disk are counted, not adopted. `restored` requires an identity match at
+the original path; a recreated path stays `uncertain`.
+
+**Rejected:** hashing or listing quarantined contents (cost, privacy and a second
+unbounded walk); treating the journal's last outcome as the truth (it can be
+stale after a crash); adopting unknown disk entries into the journal; offering a
+"repair" action for ambiguous entries.
+
+**Consequences.** The inventory is cheap, bounded by the journal and safe to
+refresh while the dashboard is open. Ambiguity is surfaced as ambiguity rather
+than resolved automatically, and some entries require manual inspection. A
+quarantine entry older than the retained journal is only counted, not explained.
+
+## ADR-050 — The purge contract is designed in core but deliberately not exposed
+
+**Context.** Quarantine does not reclaim space, so a purge is the obvious next
+action. It is also the first irreversible operation in the product, and the
+project's own rule is that a new action needs a separate review, separate consent
+and no reuse of an earlier authorization. Writing the policy under time pressure
+next to a UI button is how irreversible actions become convenient.
+
+**Decision.** `doctor-core::purge` defines a schema-v1 contract: only freshly
+re-verified `captured` entries are eligible; ambiguous entries become blocked
+items; the preview is fresh, one-shot, bounded to 32 items and consent-bound; the
+audit record is bounded (50 attempts, 2 MiB) and rejects unknown fields; an
+in-flight attempt is never promoted to success by a crash; cancellation reports
+partial truthfully; size estimates saturate. The module has no platform adapter,
+no Tauri command and no UI binding in this milestone.
+
+**Rejected:** shipping a purge button because the contract exists; reusing the
+cleanup preview or the operation confirmation as purge consent; deleting the
+quarantine directory wholesale; a "dry run" that is actually a delete; exposing
+the contract through the existing cleanup command.
+
+**Consequences.** The risky half of the feature is specified and tested without
+being reachable. Phase 2D still cannot reclaim space, and that limitation remains
+visible in the UI and the progress record. Wiring purge requires a new review,
+new consent language and its own acceptance evidence.
+
+## ADR-051 — The foreground cleanup peak is a WebView2 GPU high-water mark, not an app leak
+
+**Context.** Phase 2C measured 482–568 MB open-dashboard private peaks and recorded
+them as unexplained. Without attribution, the next increment could either ignore a
+real leak or "fix" a metric by changing rendering flags.
+
+**Decision.** Profile by stage and by process across three release runs plus a
+six-cycle probe. Report the host process, each WebView2 child, the JS heap and the
+DOM node count separately. Attribute growth only where the evidence points.
+
+**Rejected:** lowering the number with WebView2 flags or disabled GPU; calling the
+peak a leak without per-process data; averaging runs; omitting the DevTools-port
+limitation.
+
+**Consequences.** The host stays at or below 12 MB private, the JS heap at or below
+4.3 MB, and growth is confined to the GPU process, which plateaus after the second
+cycle and is released when the dashboard closes. The peak is documented as an
+environmental outlier on this software-rendered machine. Because the interactions
+need the DevTools port, a CDP contribution cannot be excluded, and that is stated
+with the numbers rather than hidden.
