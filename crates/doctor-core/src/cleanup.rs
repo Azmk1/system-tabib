@@ -501,6 +501,11 @@ pub struct QuarantineItem {
     pub detail: String,
     pub can_restore: bool,
     pub last_verified_at_unix_ms: u64,
+    /// Durable purge outcome for this exact entry, when a purge attempt has
+    /// ever recorded one. Present after a purge/partial purge/interruption so
+    /// "removed on purpose" is never shown as an unexplained disappearance.
+    #[serde(default)]
+    pub purge: Option<crate::purge::QuarantinePurgeState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -647,6 +652,7 @@ pub fn classify_quarantine_target(
         detail,
         can_restore,
         last_verified_at_unix_ms: now_unix_ms,
+        purge: None,
     })
 }
 

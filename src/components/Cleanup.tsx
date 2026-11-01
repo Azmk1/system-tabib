@@ -9,6 +9,7 @@ import {
   restoreStorageCleanupTarget,
 } from '../lib/api';
 import { formatBytes } from '../lib/format';
+import { PurgePanel } from './PurgePanel';
 import type {
   CleanupBlockReason,
   CleanupDashboard,
@@ -549,6 +550,11 @@ export function CleanupPanel({
           <p className="storage__hint">Quarantine inventory is unavailable.</p>
         )}
       </div>
+
+      <PurgePanel
+        inventory={inventory}
+        onChange={() => setEpoch((value) => value + 1)}
+      />
 
       {operations.length > 0 ? (
         <div className="storage__audit">

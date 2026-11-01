@@ -11,10 +11,13 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'spike-lib.ps1')
 
+. (Join-Path $PSScriptRoot 'acceptance-lib.ps1')
+
+$run = New-AcceptanceRun -Name 'endurance'
+
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 if (-not $Out) { $Out = "artifacts/spike-budget-$Mode.json" }
-$outPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Out))
-New-Item -ItemType Directory -Force -Path (Split-Path $outPath) | Out-Null
+$outPath = Join-Path $run.Artifacts (Split-Path -Leaf $Out)
 
 $existing = Get-Process -Name 'system-doctor' -ErrorAction SilentlyContinue
 if ($existing) {
@@ -89,8 +92,7 @@ function Get-TreeMemoryMb {
 
 $previousArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $previousStatus = $env:SYSTEM_DOCTOR_SPIKE_STATUS
-$statusPath = Join-Path $env:TEMP 'system-doctor-spike-status.json'
-Remove-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
+$statusPath = Join-Path $run.Path 'spike-status.json'
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
 $env:SYSTEM_DOCTOR_SPIKE_STATUS = $statusPath
 
@@ -113,7 +115,7 @@ $dbStart = Get-StoreSizes
 
 try {
     $launchWatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $app = Start-Process -FilePath $exePath -PassThru
+    $app = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView
     $windowUp = Wait-Condition 40 {
         $app.Refresh()
         if ($app.HasExited) { return $false }
@@ -217,7 +219,7 @@ try {
     if ($background) {
         $samplesAfter = -1
         $openWatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $second = Start-Process -FilePath $exePath -PassThru
+        $second = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView
         $null = Wait-Condition 15 { $second.HasExited }
         $reopened = Wait-Condition 25 {
             $app.Refresh()

@@ -1212,3 +1212,53 @@ cycle and is released when the dashboard closes. The peak is documented as an
 environmental outlier on this software-rendered machine. Because the interactions
 need the DevTools port, a CDP contribution cannot be excluded, and that is stated
 with the numbers rather than hidden.
+
+## ADR-052 — Permanent purge is denied in every layer, not just the UI
+
+**Context.** Phase 2D defined a purge contract and Phase 2E prototyped an executor
+and a panel. The executor deletes descendants through paths rather than a verified
+non-following handle-relative chain, so a reparse or ancestor substitution between
+verification and deletion can redirect it; nested content identity is unproven and
+traversal can collect unbounded names. Irreversible deletion is the one action the
+project cannot partially verify.
+
+**Decision.** Deny purge independently in `doctor-core` policy, the
+`doctor-platform` executor, the Tauri command surface and the frontend. Retain the
+model, audit and reconciliation code for future review, retain every audit attempt,
+and compile the destructive test source only under `#[cfg(any())]`. Tests must show
+that malformed, expired, replayed and manually constructed authorization is refused,
+and that unreadable audit history blocks inventory and restore.
+
+**Rejected:** enabling behind a developer flag; treating the disabled button as the
+gate; deleting the prototype and losing the design record; relaxing the
+protected-path policy so fixtures can live under `Documents`.
+
+**Consequences.** The quarantine still cannot reclaim space and must be emptied by
+the user. The prototype stays in the tree as a liability that needs a separate
+review, not as a feature awaiting a flag.
+
+## ADR-053 — Acceptance fixtures use one authorized root and verified process ownership
+
+**Context.** Earlier harnesses created fixtures under `C:\temp` and `%TEMP%`, shared
+one status path, and identified WebView2 processes by a command-line marker, which
+can match instances the harness did not start. The repository itself sits under
+`Documents`, which production cleanup policy protects, so a fixture there can never
+legitimately pass the policy.
+
+**Decision.** Accept exactly one authorized root, `C:\SystemDoctorTestFixtures`, and
+inside it create one exclusive `run-<guid>` directory per run with a marker file.
+Refuse any other root, a preexisting fixture, a reparse point in the path chain and
+an application-data directory outside the run. Scope `LOCALAPPDATA` and
+`WEBVIEW2_USER_DATA_FOLDER` into the run. Track each launched process by PID and
+creation time, derive WebView2 ownership from the launched process ancestor chain,
+and refuse to terminate anything untracked. Prove the refusals with a self-test
+before enabling a harness.
+
+**Rejected:** adding `C:\temp` or the repository to the allowlist; recursive cleanup
+of run directories; marker-based termination; running the original crash harness
+unchanged.
+
+**Consequences.** Acceptance runs require the authorized root to exist and leave
+their fixture directories behind for manual removal. Harness reports now live with
+their fixtures instead of in the repository. The irreversible and fault-injection
+harnesses stay disabled until separately reviewed.

@@ -213,6 +213,15 @@ Delivered:
   restore. Only Rust `target` and Node.js `node_modules` are allowlisted; there is
   no permanent deletion, purge, elevation or automatic cleanup. Controlled fixture
   evidence is in `PROGRESS.md` §3.10. Quarantine purge is deliberately deferred.
+- ☑ **Stabilization and purge denial (Phase 2E, 2026-11-01):** permanent purge is
+  denied in core policy, platform executor, shell commands and frontend; audit and
+  restore fail closed on unreadable history; acceptance harnesses were rebuilt
+  around one authorized fixture root and ownership-verified process termination.
+  Release gates: 236 Rust tests, strict Clippy, frontend build, 2 × 20 lifecycle
+  cycles, native tray Open/Quit, 605.9 s closed-dashboard endurance at 0.284 % of
+  one core, and a disposable quarantine/restore run (3 moved, 3 restored).
+  Permanent deletion is **not** implemented; crash harnesses remain disabled.
+  Details in `PROGRESS.md`.
 - ☑ **Quarantine inventory and recovery proof (Phase 2D, 2026-10-31):** read-only,
   metadata-only inventory of every journal-known quarantine entry with
   conservative `captured`/`restored`/`missing`/`inconsistent`/`uncertain`

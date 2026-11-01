@@ -17,19 +17,35 @@ use doctor_core::cleanup::{
     CleanupDashboard, CleanupJournal, CleanupObservation, CleanupOperation, CleanupOperationState,
     CleanupPreview, CleanupPreviewInput, CleanupPreviewTarget, CleanupProgress,
     CleanupRecoveryInfo, CleanupTargetOutcome, CleanupTargetRecord, QuarantineInventory,
-    allowlisted_cleanup_kind, build_cleanup_preview, classify_quarantine_target,
+    QuarantineStatus, allowlisted_cleanup_kind, build_cleanup_preview, classify_quarantine_target,
     evaluate_cleanup_target, journal_from_json, journal_to_json, prune_journal,
     reconcile_interrupted_journal, summarize_quarantine, validate_cleanup_redeem,
+};
+use doctor_core::purge::{
+    MAX_PURGE_ITEMS, PURGE_CONSENT_STATEMENT, PurgeAttemptState, PurgeAuditItem, PurgeAuditJournal,
+    PurgeAuditRecord, PurgeCandidate, PurgeDashboard, PurgeItemOutcome, PurgePreview,
+    PurgePreviewItem, PurgeProgress, PurgeRedeem, build_purge_preview, inventory_revision,
+    latest_purge_state, prune_purge_audit, purge_audit_from_json, purge_audit_to_json,
+    purge_observation_block, purge_terminal_state, reconcile_purge_attempt,
+    record_interrupted_observation, validate_purge_redeem,
 };
 use doctor_core::storage::{Classification, RegenerationEffort, ScanResult, StorageCandidate};
 use doctor_platform::{
     available_bytes, count_unknown_quarantine_entries, inspect_quarantine_entry, inspect_target,
-    planned_quarantine_path, quarantine_target, restore_target, verify_quarantine_target,
+    observe_purge_entry, planned_quarantine_path, purge_quarantine_entry, quarantine_target,
+    restore_target, verify_quarantine_target,
 };
 use tauri::{AppHandle, Manager};
 
 static PREVIEW_SEQ: AtomicU64 = AtomicU64::new(1);
 static OPERATION_SEQ: AtomicU64 = AtomicU64::new(1);
+static PURGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const PURGE_SAFETY_BLOCKER: &str = "Permanent purge is disabled: unchanged subtree contents and safe non-following traversal cannot yet be verified.";
+
+fn require_purge_safety() -> Result<(), String> {
+    Err(PURGE_SAFETY_BLOCKER.into())
+}
 
 #[derive(Clone)]
 pub struct CleanupService {
@@ -45,6 +61,11 @@ struct Inner {
     preview: Option<IssuedPreview>,
     run: Option<RunHandle>,
     restoring: bool,
+    purge_audit: PurgeAuditJournal,
+    purge_audit_path: PathBuf,
+    purge_error: Option<String>,
+    purge_preview: Option<IssuedPurgePreview>,
+    purge_run: Option<PurgeRunHandle>,
 }
 
 struct IssuedPreview {
@@ -112,6 +133,11 @@ impl CleanupService {
                 preview: None,
                 run: None,
                 restoring: false,
+                purge_audit: PurgeAuditJournal::default(),
+                purge_audit_path: PathBuf::new(),
+                purge_error: Some("the purge audit is unavailable".into()),
+                purge_preview: None,
+                purge_run: None,
             })),
         }
     }
@@ -155,6 +181,56 @@ impl CleanupService {
             }
         }
 
+        let purge_audit_path = base.join("purge-audit.json");
+        let (mut purge_audit, mut purge_error) = match std::fs::read_to_string(&purge_audit_path) {
+            Ok(json) => match purge_audit_from_json(&json) {
+                Ok(audit) => (audit, None),
+                Err(error) => (
+                    PurgeAuditJournal::default(),
+                    Some(format!(
+                        "The purge audit could not be read; permanent purge is blocked until it is repaired, and the existing file was not overwritten: {error}"
+                    )),
+                ),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (PurgeAuditJournal::default(), None)
+            }
+            Err(error) => (
+                PurgeAuditJournal::default(),
+                Some(format!(
+                    "The purge audit could not be opened; permanent purge is blocked: {error}"
+                )),
+            ),
+        };
+        if purge_error.is_none() {
+            let mut purge_reconciled = false;
+            for attempt in &mut purge_audit.attempts {
+                purge_reconciled |= reconcile_purge_attempt(attempt, now_ms());
+                for index in 0..attempt.items.len() {
+                    if attempt.items[index].outcome == PurgeItemOutcome::Uncertain {
+                        let present = match std::fs::symlink_metadata(
+                            &attempt.items[index].quarantine_path,
+                        ) {
+                            Ok(_) => Some(true),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                Some(false)
+                            }
+                            Err(_) => None,
+                        };
+                        record_interrupted_observation(attempt, index, present);
+                        purge_reconciled = true;
+                    }
+                }
+            }
+            if purge_reconciled
+                && let Err(error) = save_purge_audit(&purge_audit_path, &purge_audit)
+            {
+                purge_error = Some(format!(
+                    "The purge audit could not be updated after recovery: {error}"
+                ));
+            }
+        }
+
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 journal,
@@ -165,6 +241,11 @@ impl CleanupService {
                 preview: None,
                 run: None,
                 restoring: false,
+                purge_audit,
+                purge_audit_path,
+                purge_error,
+                purge_preview: None,
+                purge_run: None,
             })),
         }
     }
@@ -239,6 +320,13 @@ impl CleanupService {
         if inner.run.as_ref().is_some_and(RunHandle::running) {
             return Err("a cleanup operation is already running".into());
         }
+        if inner
+            .purge_run
+            .as_ref()
+            .is_some_and(PurgeRunHandle::running)
+        {
+            return Err("a permanent purge is in progress; wait for it to finish".into());
+        }
         inner.preview = Some(IssuedPreview {
             preview: preview.clone(),
             targets: preview.targets.clone(),
@@ -266,6 +354,13 @@ impl CleanupService {
         }
         if inner.run.as_ref().is_some_and(RunHandle::running) {
             return Err("a cleanup operation is already running".into());
+        }
+        if inner
+            .purge_run
+            .as_ref()
+            .is_some_and(PurgeRunHandle::running)
+        {
+            return Err("a permanent purge is in progress; wait for it to finish".into());
         }
         let preview = inner
             .preview
@@ -441,7 +536,7 @@ impl CleanupService {
     /// Read-only inventory of journal-known quarantine entries. Metadata only;
     /// it never walks unknown directories and never changes the journal.
     pub fn inventory(&self) -> Result<QuarantineInventory, String> {
-        let (journal, recovery_root, generated_at) = {
+        let (journal, purge_audit, recovery_root, generated_at) = {
             let mut inner = self.lock();
             self.reap_finished(&mut inner);
             if let Some(error) = &inner.journal_error {
@@ -450,47 +545,25 @@ impl CleanupService {
             if let Some(error) = &inner.recovery_error {
                 return Err(error.clone());
             }
-            (inner.journal.clone(), inner.recovery_root.clone(), now_ms())
-        };
-
-        let known_ids: BTreeSet<String> = journal
-            .operations
-            .iter()
-            .map(|operation| operation.id.clone())
-            .collect();
-        let mut items = Vec::new();
-        for operation in &journal.operations {
-            for target in &operation.targets {
-                if !target.outcome.is_quarantine_tracked() {
-                    continue;
-                }
-                let observation = match target.quarantine_path.as_deref() {
-                    Some(quarantine) => inspect_quarantine_entry(
-                        &recovery_root,
-                        Path::new(quarantine),
-                        &Path::new(&operation.scan_root).join(&target.path),
-                        &target.identity,
-                        target.captured_dir_write_unix_ms,
-                    ),
-                    None => Default::default(),
-                };
-                if let Some(item) =
-                    classify_quarantine_target(operation, target, &observation, generated_at)
-                {
-                    items.push(item);
-                }
+            if let Some(error) = &inner.purge_error {
+                return Err(format!(
+                    "quarantine inventory is unavailable because the purge audit cannot be read: {error}"
+                ));
             }
-        }
-        items.sort_by(|left, right| {
-            left.captured_at_unix_ms
-                .cmp(&right.captured_at_unix_ms)
-                .then_with(|| left.operation_id.cmp(&right.operation_id))
-                .then_with(|| left.path.cmp(&right.path))
-        });
-        let unknown = count_unknown_quarantine_entries(&recovery_root, &known_ids);
-        Ok(summarize_quarantine(items, unknown, generated_at))
+            (
+                inner.journal.clone(),
+                inner.purge_audit.clone(),
+                inner.recovery_root.clone(),
+                now_ms(),
+            )
+        };
+        Ok(inventory_snapshot(
+            &journal,
+            &purge_audit,
+            &recovery_root,
+            generated_at,
+        ))
     }
-
     pub fn restore(
         &self,
         operation_id: &str,
@@ -516,12 +589,25 @@ impl CleanupService {
             if let Some(error) = &inner.journal_error {
                 return Err(error.clone());
             }
+            if let Some(error) = &inner.purge_error {
+                return Err(format!(
+                    "restore is blocked because the purge audit is unavailable: {error}"
+                ));
+            }
             if inner.run.as_ref().is_some_and(RunHandle::running) {
                 return Err("a cleanup operation is running; wait for it to finish".into());
+            }
+            if inner
+                .purge_run
+                .as_ref()
+                .is_some_and(PurgeRunHandle::running)
+            {
+                return Err("a permanent purge is in progress; restore is not allowed".into());
             }
             if inner.restoring {
                 return Err("another restore is already in progress".into());
             }
+            inner.purge_preview = None;
             let operation_index = inner
                 .journal
                 .operations
@@ -533,6 +619,28 @@ impl CleanupService {
                 .iter()
                 .position(|target| target.path == relative)
                 .ok_or_else(|| "the cleanup target was not found".to_string())?;
+            let purge_recorded = inner.journal.operations[operation_index].targets[target_index]
+                .quarantine_path
+                .as_deref()
+                .and_then(|quarantine| {
+                    latest_purge_state(&inner.purge_audit, operation_id, quarantine)
+                });
+            if let Some(purge) = purge_recorded
+                && matches!(
+                    purge.outcome,
+                    PurgeItemOutcome::Pending
+                        | PurgeItemOutcome::Purging
+                        | PurgeItemOutcome::Purged
+                        | PurgeItemOutcome::PartiallyPurged
+                        | PurgeItemOutcome::Failed
+                        | PurgeItemOutcome::Uncertain
+                )
+            {
+                return Err(format!(
+                    "this quarantine entry has a recorded irreversible purge outcome and cannot be restored: {}",
+                    purge.note
+                ));
+            }
             let current_recovery_root = inner.recovery_root.clone();
             let (root, quarantine, identity, recovery_root) = {
                 let operation = &inner.journal.operations[operation_index];
@@ -657,15 +765,24 @@ impl CleanupService {
     }
 
     pub fn invalidate_preview(&self) {
-        self.lock().preview = None;
+        let mut inner = self.lock();
+        inner.preview = None;
+        inner.purge_preview = None;
     }
 
     pub fn shutdown(&self) {
-        let (run, _) = {
+        let (run, purge) = {
             let mut inner = self.lock();
             inner.preview = None;
-            (inner.run.take(), ())
+            inner.purge_preview = None;
+            (inner.run.take(), inner.purge_run.take())
         };
+        if let Some(mut purge) = purge {
+            purge.cancel.store(true, Ordering::Relaxed);
+            if let Some(handle) = purge.thread.take() {
+                let _ = handle.join();
+            }
+        }
         if let Some(mut run) = run {
             run.cancel.store(true, Ordering::Relaxed);
             if let Some(handle) = run.thread.take() {
@@ -1021,6 +1138,796 @@ impl CleanupService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// One irreversible purge of already-quarantined entries. Serialized with
+/// cleanup and restore through the same service lock.
+struct IssuedPurgePreview {
+    preview: PurgePreview,
+}
+
+struct PurgeRunHandle {
+    attempt_id: String,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<PurgeProgress>>,
+    start_gate: Arc<Mutex<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PurgeRunHandle {
+    fn running(&self) -> bool {
+        matches!(
+            self.progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .state,
+            PurgeAttemptState::Pending | PurgeAttemptState::Running
+        )
+    }
+}
+
+struct PurgeRunRequest {
+    attempt_id: String,
+    recovery_root: PathBuf,
+    items: Vec<(PurgePreviewItem, PathBuf)>,
+    cancel: Arc<AtomicBool>,
+    start_gate: Arc<Mutex<()>>,
+    progress: Arc<Mutex<PurgeProgress>>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgeSelection {
+    pub operation_id: String,
+    pub path: String,
+}
+
+impl CleanupService {
+    /// Observe the selected quarantine entries and issue a review-only purge
+    /// preview bound to the current captured inventory revision.
+    pub fn purge_preview(
+        &self,
+        selections: Vec<PurgeSelection>,
+        now_unix_ms: u64,
+    ) -> Result<PurgePreview, String> {
+        require_purge_safety()?;
+        if selections.is_empty() {
+            return Err("select at least one captured quarantine entry to review".into());
+        }
+        if selections.len() > MAX_PURGE_ITEMS {
+            return Err(format!(
+                "a purge review can contain at most {MAX_PURGE_ITEMS} entries"
+            ));
+        }
+        let mut inner = self.lock();
+        self.reap_finished(&mut inner);
+        self.reap_purge_finished(&mut inner);
+        if let Some(error) = &inner.purge_error {
+            return Err(error.clone());
+        }
+        if let Some(error) = &inner.journal_error {
+            return Err(error.clone());
+        }
+        if let Some(error) = &inner.recovery_error {
+            return Err(error.clone());
+        }
+        if inner.restoring {
+            return Err("a restore is in progress; wait for it to finish".into());
+        }
+        if inner.run.as_ref().is_some_and(RunHandle::running) {
+            return Err("a cleanup operation is in progress; wait for it to finish".into());
+        }
+        if inner
+            .purge_run
+            .as_ref()
+            .is_some_and(PurgeRunHandle::running)
+        {
+            return Err("a permanent purge is already in progress".into());
+        }
+
+        let journal = inner.journal.clone();
+        let purge_audit = inner.purge_audit.clone();
+        let recovery_root = inner.recovery_root.clone();
+        let inventory = inventory_snapshot(&journal, &purge_audit, &recovery_root, now_unix_ms);
+        let revision = inventory_revision(&inventory.items);
+        let available = available_bytes(&recovery_root);
+
+        let mut seen = BTreeSet::new();
+        let mut candidates = Vec::new();
+        for selection in selections {
+            if !seen.insert((selection.operation_id.clone(), selection.path.clone())) {
+                return Err(format!("'{}' was selected more than once", selection.path));
+            }
+            let Some(item) = inventory.items.iter().find(|item| {
+                item.operation_id == selection.operation_id && item.path == selection.path
+            }) else {
+                return Err(format!(
+                    "'{}' is not a journal-known quarantine item",
+                    selection.path
+                ));
+            };
+            if item.status != QuarantineStatus::Captured || !item.can_restore {
+                return Err(format!(
+                    "'{}' is not in a captured, unambiguous state: {}",
+                    selection.path, item.detail
+                ));
+            }
+            if let Some(purge) = &item.purge
+                && matches!(
+                    purge.outcome,
+                    PurgeItemOutcome::Purged
+                        | PurgeItemOutcome::PartiallyPurged
+                        | PurgeItemOutcome::Uncertain
+                )
+            {
+                return Err(format!(
+                    "'{}' has a recorded irreversible outcome ({}) and cannot be selected again",
+                    selection.path, purge.note
+                ));
+            }
+            let Some(quarantine) = item.quarantine_path.as_deref() else {
+                return Err(format!(
+                    "'{}' has no recorded quarantine path",
+                    selection.path
+                ));
+            };
+            let Some(operation) = journal
+                .operations
+                .iter()
+                .find(|operation| operation.id == item.operation_id)
+            else {
+                return Err("the recorded cleanup operation is missing from the journal".into());
+            };
+            let original = Path::new(&operation.scan_root).join(&item.path);
+            let observation = observe_purge_entry(
+                &recovery_root,
+                Path::new(quarantine),
+                &original,
+                &item.identity,
+            );
+            candidates.push(PurgeCandidate {
+                item: item.clone(),
+                observation,
+            });
+        }
+
+        let preview = build_purge_preview(
+            &candidates,
+            &new_purge_preview_id(now_unix_ms),
+            &new_purge_token(now_unix_ms),
+            &revision,
+            available,
+            now_unix_ms,
+        )?;
+        inner.purge_preview = Some(IssuedPurgePreview {
+            preview: preview.clone(),
+        });
+        Ok(preview)
+    }
+
+    /// Redeem an issued purge preview. The token, consent sentence, inventory
+    /// revision and every item identity are rechecked in Rust before the first
+    /// irreversible operation is recorded.
+    pub fn purge_execute(
+        &self,
+        preview_id: &str,
+        authorization_token: &str,
+        acknowledgement: &str,
+        confirmed: bool,
+        now_unix_ms: u64,
+    ) -> Result<PurgeDashboard, String> {
+        require_purge_safety()?;
+        let mut inner = self.lock();
+        self.reap_finished(&mut inner);
+        self.reap_purge_finished(&mut inner);
+        if let Some(error) = &inner.purge_error {
+            return Err(error.clone());
+        }
+        if let Some(error) = &inner.journal_error {
+            return Err(error.clone());
+        }
+        if let Some(error) = &inner.recovery_error {
+            return Err(error.clone());
+        }
+        if inner.restoring {
+            return Err("a restore is in progress; wait for it to finish".into());
+        }
+        if inner.run.as_ref().is_some_and(RunHandle::running) {
+            return Err("a cleanup operation is in progress; wait for it to finish".into());
+        }
+        if inner
+            .purge_run
+            .as_ref()
+            .is_some_and(PurgeRunHandle::running)
+        {
+            return Err("a permanent purge is already in progress".into());
+        }
+        let issued_preview = {
+            let Some(issued) = inner.purge_preview.as_ref() else {
+                return Err("prepare a fresh permanent-purge preview first".into());
+            };
+            if issued.preview.preview_id != preview_id {
+                return Err("the purge preview is stale or does not match this request".into());
+            }
+            issued.preview.clone()
+        };
+        let journal = inner.journal.clone();
+        let purge_audit = inner.purge_audit.clone();
+        let recovery_root = inner.recovery_root.clone();
+        let inventory = inventory_snapshot(&journal, &purge_audit, &recovery_root, now_unix_ms);
+        let revision = inventory_revision(&inventory.items);
+        validate_purge_redeem(
+            &issued_preview,
+            PurgeRedeem {
+                preview_id,
+                authorization_token,
+                confirmed,
+                acknowledgement,
+                now_unix_ms,
+                inventory_revision: &revision,
+                consumed: false,
+            },
+        )
+        .map_err(|reason| reason.label().to_string())?;
+
+        let mut checks = Vec::new();
+        for item in &issued_preview.items {
+            let Some(current) = inventory.items.iter().find(|current| {
+                current.operation_id == item.operation_id && current.path == item.path
+            }) else {
+                inner.purge_preview = None;
+                return Err(
+                    "the quarantine inventory changed after review; prepare a new purge preview"
+                        .into(),
+                );
+            };
+            if current.status != QuarantineStatus::Captured || !current.can_restore {
+                inner.purge_preview = None;
+                return Err(format!(
+                    "'{}' is no longer in a capturable state: {}",
+                    item.path, current.detail
+                ));
+            }
+            let Some(operation) = journal
+                .operations
+                .iter()
+                .find(|operation| operation.id == item.operation_id)
+            else {
+                inner.purge_preview = None;
+                return Err("the recorded cleanup operation disappeared".into());
+            };
+            let original = Path::new(&operation.scan_root).join(&item.path);
+            let observation = observe_purge_entry(
+                &recovery_root,
+                Path::new(&item.quarantine_path),
+                &original,
+                &item.identity,
+            );
+            if let Some((reason, note)) = purge_observation_block(&observation) {
+                inner.purge_preview = None;
+                return Err(format!(
+                    "'{}' failed a fresh irreversible-action check: {} — {}",
+                    item.path,
+                    reason.label(),
+                    note
+                ));
+            }
+            checks.push((item.clone(), original));
+        }
+
+        if !prune_purge_audit(&mut inner.purge_audit) {
+            return Err(
+                "the purge audit is full of interrupted or uncertain attempts; inspect it before purging"
+                    .into(),
+            );
+        }
+        let preview = issued_preview;
+        let attempt_id = new_purge_attempt_id(now_unix_ms);
+        let before = available_bytes(&recovery_root);
+        let mut record = PurgeAuditRecord::new(attempt_id.clone(), &preview, now_unix_ms, before);
+        record.state = PurgeAttemptState::Running;
+        inner.purge_audit.attempts.push(record);
+        if let Err(error) = save_purge_locked(&mut inner) {
+            inner.purge_audit.attempts.pop();
+            return Err(format!(
+                "the purge could not be durably audited, so nothing was deleted: {error}"
+            ));
+        }
+        inner.purge_preview = None;
+
+        let progress = Arc::new(Mutex::new(PurgeProgress {
+            attempt_id: attempt_id.clone(),
+            state: PurgeAttemptState::Running,
+            started_at_unix_ms: now_unix_ms,
+            current_operation_id: None,
+            current_path: None,
+            completed_items: 0,
+            total_items: checks.len(),
+            entries_deleted: 0,
+            cancel_requested: false,
+        }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let start_gate = Arc::new(Mutex::new(()));
+        inner.purge_run = Some(PurgeRunHandle {
+            attempt_id: attempt_id.clone(),
+            cancel: Arc::clone(&cancel),
+            progress: Arc::clone(&progress),
+            start_gate: Arc::clone(&start_gate),
+            thread: None,
+        });
+        let request = PurgeRunRequest {
+            attempt_id: attempt_id.clone(),
+            recovery_root: recovery_root.clone(),
+            items: checks,
+            cancel,
+            start_gate,
+            progress,
+        };
+        let service = self.clone();
+        drop(inner);
+
+        let spawned = thread::Builder::new()
+            .name("doctor-purge".into())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || service.run_purge(request));
+        match spawned {
+            Ok(handle) => {
+                let mut inner = self.lock();
+                if let Some(run) = inner.purge_run.as_mut()
+                    && run.attempt_id == attempt_id
+                {
+                    run.thread = Some(handle);
+                }
+            }
+            Err(error) => {
+                let mut inner = self.lock();
+                if let Some(record) = inner
+                    .purge_audit
+                    .attempts
+                    .iter_mut()
+                    .find(|record| record.attempt_id == attempt_id)
+                {
+                    record.state = PurgeAttemptState::Failed;
+                    record.finished_at_unix_ms = Some(now_ms());
+                    record.note = Some(format!("The purge worker could not start: {error}"));
+                }
+                let _ = save_purge_locked(&mut inner);
+                inner.purge_run = None;
+                return Err(format!("the purge worker could not start: {error}"));
+            }
+        }
+        let mut inner = self.lock();
+        Ok(self.purge_dashboard_locked(&mut inner))
+    }
+
+    pub fn cancel_purge(&self) -> PurgeDashboard {
+        let target = {
+            let inner = self.lock();
+            inner.purge_run.as_ref().map(|run| {
+                (
+                    Arc::clone(&run.start_gate),
+                    Arc::clone(&run.cancel),
+                    Arc::clone(&run.progress),
+                )
+            })
+        };
+        if let Some((gate, cancel, progress)) = target {
+            let _gate = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            cancel.store(true, Ordering::Relaxed);
+            progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .cancel_requested = true;
+        }
+        self.purge_status()
+    }
+
+    pub fn purge_status(&self) -> PurgeDashboard {
+        let mut inner = self.lock();
+        self.reap_purge_finished(&mut inner);
+        self.purge_dashboard_locked(&mut inner)
+    }
+
+    fn run_purge(&self, request: PurgeRunRequest) {
+        let PurgeRunRequest {
+            attempt_id,
+            recovery_root,
+            items,
+            cancel,
+            start_gate,
+            progress,
+        } = request;
+        let mut stopped = false;
+        let mut cancelled = false;
+        let mut completed = 0usize;
+
+        for (index, (item, original)) in items.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            let _gate = start_gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            if !self.update_purge_item(&attempt_id, index, |record| {
+                record.outcome = PurgeItemOutcome::Purging;
+                record.note =
+                    "A fresh identity check passed; irreversible deletion is starting.".into();
+            }) {
+                stopped = true;
+                break;
+            }
+            {
+                let mut state = progress
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.current_operation_id = Some(item.operation_id.clone());
+                state.current_path = Some(item.path.clone());
+            }
+            drop(_gate);
+            fault_pause("before-purge", Path::new(&item.quarantine_path));
+
+            let progress_cb = Arc::clone(&progress);
+            let mut first = true;
+            let result = purge_quarantine_entry(
+                &recovery_root,
+                Path::new(&item.quarantine_path),
+                original,
+                &item.identity,
+                &cancel,
+                &mut |path| {
+                    {
+                        let mut state = progress_cb
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        state.entries_deleted = state.entries_deleted.saturating_add(1);
+                    }
+                    if first {
+                        first = false;
+                        fault_pause("purge-mid", path);
+                    }
+                },
+            );
+
+            match result {
+                Ok(stats) => {
+                    if !self.update_purge_item(&attempt_id, index, |record| {
+                        record.outcome = PurgeItemOutcome::Purged;
+                        record.removed_files = stats.files_removed;
+                        record.removed_directories = stats.directories_removed;
+                        record.removed_logical_bytes = stats.logical_bytes_removed;
+                        record.verification =
+                            Some("the quarantine path is absent after deletion".into());
+                        record.note = format!(
+                            "Permanently removed {} file(s) and {} director{}; the quarantine path was verified absent.",
+                            stats.files_removed,
+                            stats.directories_removed,
+                            if stats.directories_removed == 1 { "y" } else { "ies" }
+                        );
+                    }) {
+                        stopped = true;
+                        break;
+                    }
+                    completed += 1;
+                    progress
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .completed_items = completed;
+                    if cancel.load(Ordering::Relaxed) {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                Err(failure) => {
+                    let partial = failure.files_removed > 0 || failure.directories_removed > 0;
+                    let outcome = if partial {
+                        PurgeItemOutcome::PartiallyPurged
+                    } else {
+                        PurgeItemOutcome::Failed
+                    };
+                    let reason = failure.reason.label().to_string();
+                    let message = failure.message.clone();
+                    let _ = self.update_purge_item(&attempt_id, index, |record| {
+                        record.outcome = outcome;
+                        record.removed_files = failure.files_removed;
+                        record.removed_directories = failure.directories_removed;
+                        record.removed_logical_bytes = failure.logical_bytes_removed;
+                        record.verification = Some(if partial {
+                            "the quarantine entry is partially deleted; it cannot be restored"
+                                .into()
+                        } else {
+                            "no quarantine content was removed".into()
+                        });
+                        record.note = format!("{reason}: {message}");
+                    });
+                    stopped = true;
+                    if failure.cancelled {
+                        cancelled = true;
+                    }
+                    break;
+                }
+            }
+        }
+
+        {
+            let mut inner = self.lock();
+            if let Some(record) = inner
+                .purge_audit
+                .attempts
+                .iter_mut()
+                .find(|record| record.attempt_id == attempt_id)
+            {
+                for item in record.items.iter_mut() {
+                    if item.outcome == PurgeItemOutcome::Pending {
+                        item.outcome = PurgeItemOutcome::NotAttempted;
+                        item.note = "The purge stopped before this item started.".into();
+                    }
+                }
+                let terminal = if cancelled {
+                    PurgeAttemptState::Cancelled
+                } else {
+                    purge_terminal_state(record, cancelled)
+                };
+                record.state = terminal;
+                record.finished_at_unix_ms = Some(now_ms());
+                // Give the filesystem a moment to publish the free-space change;
+                // this is still a measured delta, never an inferred one.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let after = available_bytes(&recovery_root);
+                record.after_available_bytes = after;
+                record.observed_reclaimed_bytes = match (record.before_available_bytes, after) {
+                    (Some(before), Some(after)) => Some(after as i64 - before as i64),
+                    _ => None,
+                };
+                record.removed_logical_bytes = record.items.iter().fold(0u64, |sum, item| {
+                    sum.saturating_add(item.removed_logical_bytes)
+                });
+                record.note = Some(match record.state {
+                    PurgeAttemptState::Completed => {
+                        "Every selected quarantine entry was permanently removed and verified absent.".into()
+                    }
+                    PurgeAttemptState::Cancelled => {
+                        "Cancelled. The item in flight may be partially deleted; no further item was started. The quarantine is not recoverable as it was.".into()
+                    }
+                    PurgeAttemptState::Partial => {
+                        "Stopped after at least one item was permanently removed. Remaining items were not attempted; partial deletions cannot be restored.".into()
+                    }
+                    PurgeAttemptState::Interrupted => {
+                        "The purge stopped with an unverified outcome. Inspect the quarantine directory; nothing is retried automatically.".into()
+                    }
+                    _ => {
+                        "No quarantine content was permanently removed.".into()
+                    }
+                });
+            }
+            if let Err(error) = save_purge_locked(&mut inner) {
+                inner.purge_error = Some(format!(
+                    "The purge ended but its durable audit state could not be written: {error}"
+                ));
+            }
+        }
+        let mut state = progress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.state = if cancelled {
+            PurgeAttemptState::Cancelled
+        } else if stopped {
+            PurgeAttemptState::Partial
+        } else {
+            PurgeAttemptState::Completed
+        };
+        state.current_operation_id = None;
+        state.current_path = None;
+    }
+
+    fn update_purge_item(
+        &self,
+        attempt_id: &str,
+        index: usize,
+        update: impl FnOnce(&mut PurgeAuditItem),
+    ) -> bool {
+        let mut inner = self.lock();
+        if inner.purge_error.is_some() {
+            return false;
+        }
+        let Some(record) = inner
+            .purge_audit
+            .attempts
+            .iter_mut()
+            .find(|record| record.attempt_id == attempt_id)
+        else {
+            return false;
+        };
+        let Some(item) = record.items.get_mut(index) else {
+            return false;
+        };
+        update(item);
+        if let Err(error) = save_purge_locked(&mut inner) {
+            inner.purge_error = Some(format!(
+                "The purge audit could not be updated, so no further irreversible action was taken: {error}"
+            ));
+            return false;
+        }
+        true
+    }
+
+    fn reap_purge_finished(&self, inner: &mut Inner) {
+        let finished = inner.purge_run.as_ref().is_some_and(|run| !run.running());
+        if !finished {
+            return;
+        }
+        if let Some(mut run) = inner.purge_run.take()
+            && let Some(thread) = run.thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
+
+    fn purge_dashboard_locked(&self, inner: &mut Inner) -> PurgeDashboard {
+        let mut attempts: Vec<PurgeAuditRecord> = inner
+            .purge_audit
+            .attempts
+            .iter()
+            .rev()
+            .take(10)
+            .cloned()
+            .collect();
+        attempts.reverse();
+        let active = inner.purge_run.as_ref().and_then(|run| {
+            let progress = run
+                .progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            matches!(
+                progress.state,
+                PurgeAttemptState::Pending | PurgeAttemptState::Running
+            )
+            .then(|| progress.clone())
+        });
+        let detail = inner
+            .purge_error
+            .clone()
+            .or_else(|| inner.journal_error.clone())
+            .or_else(|| inner.recovery_error.clone())
+            .or_else(|| Some(PURGE_SAFETY_BLOCKER.into()));
+        PurgeDashboard {
+            available: detail.is_none(),
+            detail,
+            active,
+            attempts,
+            consent_statement: PURGE_CONSENT_STATEMENT.into(),
+            recovery_root: inner.recovery_root.display().to_string(),
+        }
+    }
+}
+
+fn inventory_snapshot(
+    journal: &CleanupJournal,
+    purge_audit: &PurgeAuditJournal,
+    recovery_root: &Path,
+    generated_at: u64,
+) -> QuarantineInventory {
+    let known_ids: BTreeSet<String> = journal
+        .operations
+        .iter()
+        .map(|operation| operation.id.clone())
+        .collect();
+    let mut items = Vec::new();
+    for operation in &journal.operations {
+        for target in &operation.targets {
+            if !target.outcome.is_quarantine_tracked() {
+                continue;
+            }
+            let observation = match target.quarantine_path.as_deref() {
+                Some(quarantine) => inspect_quarantine_entry(
+                    recovery_root,
+                    Path::new(quarantine),
+                    &Path::new(&operation.scan_root).join(&target.path),
+                    &target.identity,
+                    target.captured_dir_write_unix_ms,
+                ),
+                None => Default::default(),
+            };
+            if let Some(mut item) =
+                classify_quarantine_target(operation, target, &observation, generated_at)
+            {
+                if let Some(quarantine) = item.quarantine_path.as_deref() {
+                    item.purge = latest_purge_state(purge_audit, &item.operation_id, quarantine);
+                    if item
+                        .purge
+                        .as_ref()
+                        .is_some_and(|purge| purge.outcome != PurgeItemOutcome::NotAttempted)
+                    {
+                        item.can_restore = false;
+                        item.detail = "Restore is blocked because a recorded purge may have modified this entry.".into();
+                    }
+                }
+                items.push(item);
+            }
+        }
+    }
+    items.sort_by(|left, right| {
+        left.captured_at_unix_ms
+            .cmp(&right.captured_at_unix_ms)
+            .then_with(|| left.operation_id.cmp(&right.operation_id))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    let unknown = count_unknown_quarantine_entries(recovery_root, &known_ids);
+    summarize_quarantine(items, unknown, generated_at)
+}
+
+fn save_purge_locked(inner: &mut Inner) -> Result<(), String> {
+    if let Some(error) = &inner.purge_error {
+        return Err(error.clone());
+    }
+    save_purge_audit(&inner.purge_audit_path, &inner.purge_audit)
+}
+
+fn save_purge_audit(path: &Path, journal: &PurgeAuditJournal) -> Result<(), String> {
+    let bytes = purge_audit_to_json(journal)?;
+    if bytes.len() > doctor_core::purge::MAX_PURGE_AUDIT_BYTES {
+        return Err("the purge audit journal exceeds its size limit".into());
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(|| "the purge audit path has no directory".to_string())?;
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+    let temp = directory.join(format!(
+        ".purge-audit-{}-{}.tmp",
+        std::process::id(),
+        PURGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let write = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(&bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if let Err(error) = write {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!(
+            "could not write the purge audit to {}: {error}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn new_purge_preview_id(now_unix_ms: u64) -> String {
+    format!(
+        "pur-{now_unix_ms:x}-{:x}-{:x}",
+        std::process::id(),
+        PURGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn new_purge_token(now_unix_ms: u64) -> String {
+    format!(
+        "ptk-{now_unix_ms:x}-{:x}-{:x}-{:x}",
+        std::process::id(),
+        PURGE_SEQ.fetch_add(1, Ordering::Relaxed),
+        now_unix_ms.rotate_left(17)
+    )
+}
+
+fn new_purge_attempt_id(now_unix_ms: u64) -> String {
+    format!(
+        "pa-{now_unix_ms:x}-{:x}-{:x}",
+        std::process::id(),
+        PURGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 fn save_locked(inner: &mut Inner) -> Result<(), String> {

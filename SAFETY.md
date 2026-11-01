@@ -273,6 +273,31 @@ an app-owned same-volume quarantine**. It is a reversible move, not deletion.
 
 ---
 
+### 6.4 Permanent purge is disabled (Phase 2E)
+
+1. **No deletion path exists.** The dormant purge prototype is denied in the core
+   policy, the platform executor, the Tauri command surface and the frontend. A
+   preview, replay, expired token, exported plan or hand-constructed payload gets
+   the same refusal as an unauthenticated request.
+2. **The refusal is independent per layer.** Disabling a control in the UI is not
+   the gate; each layer refuses on its own so a future UI bug cannot reach the
+   executor.
+3. **Audit fails closed.** Unreadable or corrupt audit history blocks inventory,
+   restore and purge. A full audit journal refuses new attempts instead of
+   discarding irreversible outcomes, and an interrupted attempt stays uncertain
+   rather than being promoted to success.
+4. **Restore is guarded.** Restore is refused for any recorded outcome other than
+   `NotAttempted` and never overwrites an existing path.
+5. **Acceptance isolation.** Destructive testing is confined to one explicitly
+   authorized root (`C:\SystemDoctorTestFixtures`), one exclusive run directory at
+   a time, with reparse refusal, isolated application data and ownership-verified
+   process termination. Irreversible purge scenarios and the fault-injection crash
+   harness are not run by any acceptance workflow. Fixture directories are left in
+   place rather than recursively deleted, and production protected-path policy is
+   never relaxed for a test.
+
+---
+
 ## 7. App-owned setting: notification snooze
 
 Implemented with the Phase 1 notification work and retained here as the model for

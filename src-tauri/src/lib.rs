@@ -22,8 +22,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cleanup::CleanupService;
+use cleanup::{CleanupService, PurgeSelection};
 use doctor_core::cleanup::{CleanupDashboard, CleanupPreview, QuarantineInventory};
+use doctor_core::purge::{PurgeDashboard, PurgePreview};
 use doctor_core::storage::{ScanResult, ScanState, StorageStatus};
 use doctor_core::storage_plan::{
     PlanValidation, RevalidationRecord, StoragePlan, StoragePlanRequest, build_storage_plan,
@@ -389,6 +390,42 @@ fn cancel_storage_cleanup(app: AppHandle) -> CleanupDashboard {
 #[tauri::command]
 fn quarantine_inventory(app: AppHandle) -> Result<QuarantineInventory, String> {
     app.state::<CleanupService>().inventory()
+}
+
+#[tauri::command]
+fn preview_permanent_purge(
+    selection: Vec<PurgeSelection>,
+    app: AppHandle,
+) -> Result<PurgePreview, String> {
+    app.state::<CleanupService>()
+        .purge_preview(selection, now_ms())
+}
+
+#[tauri::command]
+fn execute_permanent_purge(
+    preview_id: String,
+    authorization_token: String,
+    acknowledgement: String,
+    confirmed: bool,
+    app: AppHandle,
+) -> Result<PurgeDashboard, String> {
+    app.state::<CleanupService>().purge_execute(
+        &preview_id,
+        &authorization_token,
+        &acknowledgement,
+        confirmed,
+        now_ms(),
+    )
+}
+
+#[tauri::command]
+fn purge_status(app: AppHandle) -> PurgeDashboard {
+    app.state::<CleanupService>().purge_status()
+}
+
+#[tauri::command]
+fn cancel_purge(app: AppHandle) -> PurgeDashboard {
+    app.state::<CleanupService>().cancel_purge()
 }
 
 #[tauri::command]
@@ -759,6 +796,10 @@ pub fn run() {
             storage_cleanup_status,
             cancel_storage_cleanup,
             quarantine_inventory,
+            preview_permanent_purge,
+            execute_permanent_purge,
+            purge_status,
+            cancel_purge,
             restore_storage_cleanup_target,
             quit_app
         ])

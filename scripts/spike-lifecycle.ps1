@@ -8,12 +8,14 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'spike-lib.ps1')
 
-$exePath = (Resolve-Path -LiteralPath $Exe).Path
-$outPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Out))
-New-Item -ItemType Directory -Force -Path (Split-Path $outPath) | Out-Null
+. (Join-Path $PSScriptRoot 'acceptance-lib.ps1')
 
-$statusPath = Join-Path $env:TEMP 'system-doctor-spike-status.json'
-Remove-Item -LiteralPath $statusPath -ErrorAction SilentlyContinue
+$run = New-AcceptanceRun -Name 'lifecycle'
+
+$exePath = (Resolve-Path -LiteralPath $Exe).Path
+$outPath = Join-Path $run.Artifacts (Split-Path -Leaf $Out)
+
+$statusPath = Join-Path $run.Path 'spike-status.json'
 
 $existing = Get-Process -Name 'system-doctor' -ErrorAction SilentlyContinue
 if ($existing) {
@@ -34,7 +36,7 @@ $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $firstCloseMs = $null
 
 try {
-    $app = Start-Process -FilePath $exePath -PassThru
+    $app = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView
     $windowUp = Wait-Condition 40 {
         $app.Refresh()
         if ($app.HasExited) { return $false }
@@ -123,7 +125,7 @@ try {
 
     for ($i = 1; $i -le $Cycles; $i++) {
         $openWatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $second = Start-Process -FilePath $exePath -PassThru
+        $second = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView
         $secondExited = Wait-Condition 15 { $second.HasExited }
         $reopened = Wait-Condition 25 {
             $app.Refresh()

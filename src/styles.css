@@ -2805,3 +2805,79 @@ body {
     margin-top: 4px;
   }
 }
+
+.storage__purge {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 79, 109, 0.28);
+  border-radius: var(--radius);
+  background:
+    linear-gradient(180deg, rgba(255, 79, 109, 0.05), transparent 42%),
+    var(--panel-2);
+}
+
+.storage__purge-warning {
+  margin: 8px 0 10px;
+  color: var(--crit);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.storage__purge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.storage__purge-item {
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: rgba(4, 6, 10, 0.45);
+}
+
+.storage__purge-item summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.storage__purge-select {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.storage__purge-select input[type='checkbox'] {
+  accent-color: var(--crit);
+}
+
+.storage__purge-review {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.storage__purge-consent {
+  border-color: rgba(255, 79, 109, 0.32);
+  background: rgba(255, 79, 109, 0.06);
+}
+
+.storage__purge-progress {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 176, 77, 0.28);
+  border-radius: var(--radius);
+  background: rgba(255, 176, 77, 0.05);
+}
+
+.storage__purge-audit {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}

@@ -26,6 +26,10 @@ const count = Number(arg('--count', '3'));
 const planPath = arg('--plan', '');
 const operationId = arg('--operation', '');
 const cleanupPath = arg('--path', '');
+const previewId = arg('--preview', '');
+const token = arg('--token', '');
+const PURGE_CONSENT_STATEMENT =
+  'I understand these selected quarantine entries will be permanently removed and cannot be restored by System Doctor.';
 
 const STORAGE_SECTION = `document.querySelector('section[aria-label="Storage investigation"]')`;
 const STORAGE_OPEN = `(() => {
@@ -382,6 +386,17 @@ const EXPRESSIONS = {
     html: entry.innerHTML.slice(0, 6000)
   })))`,
   cleanupRestoreRaw: `window.__TAURI_INTERNALS__.invoke('restore_storage_cleanup_target', { operationId: ${JSON.stringify(operationId)}, path: ${JSON.stringify(cleanupPath)}, confirmed: true }).then((value) => JSON.stringify(value))`,
+  purgePreviewFromInventory: `(async () => {
+    const inventory = await window.__TAURI_INTERNALS__.invoke('quarantine_inventory');
+    const selection = inventory.items
+      .filter((item) => item.status === 'captured' && !item.purge)
+      .map((item) => ({ operationId: item.operationId, path: item.path }));
+    return JSON.stringify(
+      await window.__TAURI_INTERNALS__.invoke('preview_permanent_purge', { selection }),
+    );
+  })()`,
+  purgeExecuteRaw: `window.__TAURI_INTERNALS__.invoke('execute_permanent_purge', { previewId: ${JSON.stringify(previewId)}, authorizationToken: ${JSON.stringify(token)}, acknowledgement: ${JSON.stringify(PURGE_CONSENT_STATEMENT)}, confirmed: true }).then((value) => JSON.stringify(value))`,
+  purgeRaw: `window.__TAURI_INTERNALS__.invoke('purge_status').then((state) => JSON.stringify(state))`,
   status: `JSON.stringify({
     url: location.href,
     title: document.title,
@@ -424,6 +439,9 @@ async function main() {
   });
 
   let expression = EXPRESSIONS[action];
+  if (action === 'purgeExecuteRaw' && (!previewId || !token)) {
+    throw new Error('purgeExecuteRaw requires --preview and --token');
+  }
   if (action === 'cleanupRestoreRaw' && (!operationId || !cleanupPath)) {
     throw new Error('cleanupRestoreRaw requires --operation and --path');
   }
@@ -452,6 +470,10 @@ async function main() {
     );
   });
 
+  if (reply.result?.exceptionDetails) {
+    const details = reply.result.exceptionDetails;
+    throw new Error(details.exception?.description ?? details.text ?? 'page expression failed');
+  }
   if (reply.error) throw new Error(JSON.stringify(reply.error));
   console.log(reply.result.result.value);
   socket.close();

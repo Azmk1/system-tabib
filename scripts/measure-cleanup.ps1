@@ -13,30 +13,31 @@ param(
     [int]$TimeoutSeconds = 90
 )
 
+
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'spike-lib.ps1')
 
+. (Join-Path $PSScriptRoot 'acceptance-lib.ps1')
+
+$run = New-AcceptanceRun -Name 'cleanup'
+
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
-$outPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Out))
-New-Item -ItemType Directory -Force -Path (Split-Path $outPath) | Out-Null
+$outPath = Join-Path $run.Artifacts (Split-Path -Leaf $Out)
 
 $existing = Get-Process -Name 'system-doctor' -ErrorAction SilentlyContinue
 if ($existing) {
     throw "system-doctor is already running (pid $($existing.Id -join ', ')); stop it before measuring"
 }
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$base = "C:\temp\system-doctor-p2c-acceptance-$stamp"
-$root = Join-Path $base 'fixture'
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+$base = New-FixtureDirectory -Parent $run.Path -Name 'acceptance'
+$root = New-FixtureDirectory -Parent $base -Name 'fixture'
 $payload = New-Object byte[] 8192
 
 function New-RustProject {
     param([string]$Name, [bool]$WithManifest = $true, [int]$Files = 400)
-    $project = Join-Path $root $Name
-    $target = Join-Path $project 'target'
-    $debug = Join-Path $target 'debug'
-    New-Item -ItemType Directory -Force -Path $debug | Out-Null
+    $project = New-FixtureDirectory -Parent $root -Name $Name
+    $target = New-FixtureDirectory -Parent $project -Name 'target'
+    $debug = New-FixtureDirectory -Parent $target -Name 'debug'
     if ($WithManifest) {
         Set-Content -LiteralPath (Join-Path $project 'Cargo.toml') -Value "[package]`nname = `"$Name`"`n" -Encoding UTF8
     }
@@ -48,10 +49,9 @@ function New-RustProject {
 
 function New-NodeProject {
     param([string]$Name, [int]$Files = 400)
-    $project = Join-Path $root $Name
-    $modules = Join-Path $project 'node_modules'
-    $package = Join-Path $modules 'fixture-package'
-    New-Item -ItemType Directory -Force -Path $package | Out-Null
+    $project = New-FixtureDirectory -Parent $root -Name $Name
+    $modules = New-FixtureDirectory -Parent $project -Name 'node_modules'
+    $package = New-FixtureDirectory -Parent $modules -Name 'fixture-package'
     Set-Content -LiteralPath (Join-Path $project 'package.json') -Value "{`"name`":`"$Name`"}`n" -Encoding UTF8
     for ($index = 0; $index -lt $Files; $index++) {
         [System.IO.File]::WriteAllBytes((Join-Path $package "chunk-$index.bin"), $payload)
@@ -106,7 +106,7 @@ $startedAt = (Get-Date).ToString('o')
 $samples = @()
 
 try {
-    $app = Start-Process -FilePath $exePath -PassThru
+    $app = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView
     if (-not (Wait-Condition 40 { $app.Refresh(); if ($app.HasExited) { return $false }; Test-DashboardWindow -ProcessId $app.Id })) {
         throw 'dashboard window did not appear'
     }

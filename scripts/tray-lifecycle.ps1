@@ -6,6 +6,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'spike-lib.ps1')
+
+. (Join-Path $PSScriptRoot 'acceptance-lib.ps1')
+
+$run = New-AcceptanceRun -Name 'tray'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 if (-not ('NativeTrayMenu' -as [type])) {
@@ -93,8 +97,7 @@ public static class NativeTrayMenu {
 }
 
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
-$outPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Out))
-New-Item -ItemType Directory -Force -Path (Split-Path $outPath) | Out-Null
+$outPath = Join-Path $run.Artifacts (Split-Path -Leaf $Out)
 
 $existing = Get-Process -Name 'system-doctor' -ErrorAction SilentlyContinue
 if ($existing) {
@@ -310,7 +313,7 @@ function Invoke-TrayMenuItem {
 }
 
 try {
-    $app = Start-Process -FilePath $exePath -PassThru
+    $app = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView
     $windowUp = Wait-Condition 40 {
         $app.Refresh()
         if ($app.HasExited) { return $false }

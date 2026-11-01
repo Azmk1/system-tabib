@@ -567,8 +567,11 @@ mod tests {
             staging_path(path),
             repair_path(path),
         ] {
-            let _ = std::fs::remove_file(&candidate);
-            let _ = std::fs::remove_dir_all(&candidate);
+            if candidate.is_dir() {
+                std::fs::remove_dir(&candidate).expect("empty test obstruction");
+            } else if candidate.exists() {
+                std::fs::remove_file(&candidate).expect("test state file");
+            }
         }
     }
 
@@ -605,11 +608,14 @@ mod tests {
 
     fn temp_path() -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        std::env::temp_dir().join(format!(
-            "system-doctor-notify-{}-{}.json",
+        let directory = std::env::temp_dir().join(format!(
+            "system-doctor-notify-{}-{}-{}",
             std::process::id(),
+            now_ms(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ))
+        ));
+        std::fs::create_dir(&directory).expect("new exclusive notification fixture");
+        directory.join("policy.json")
     }
 
     #[test]

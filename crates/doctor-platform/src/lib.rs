@@ -7,6 +7,7 @@
 mod cleanup;
 mod collector;
 mod processes;
+mod purge;
 mod storage;
 
 pub use cleanup::{
@@ -16,4 +17,5 @@ pub use cleanup::{
 };
 pub use collector::{DISK_REFRESH_INTERVAL, SysCollector, now_ms};
 pub use processes::{PlatformProcessCollector, ProcessTimings};
+pub use purge::{PurgeTreeFailure, PurgeTreeResult, observe_purge_entry, purge_quarantine_entry};
 pub use storage::{ScanLimits, StorageScanHandle, revalidate_candidate, scan_once};

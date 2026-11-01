@@ -17,8 +17,14 @@ param(
     [int]$TimeoutSeconds = 90
 )
 
+throw 'Crash acceptance is disabled until fixture isolation and process ownership are verified.'
+
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'spike-lib.ps1')
+
+. (Join-Path $PSScriptRoot 'acceptance-lib.ps1')
+
+$run = New-AcceptanceRun -Name 'crash-cleanup'
 
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $outPath = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Out))
@@ -29,7 +35,7 @@ if ($existing) {
 }
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$base = "C:\temp\system-doctor-p2d-crash-$stamp"
+$base = New-FixtureDirectory -Parent $run.Path -Name 'crash'
 $payload = New-Object byte[] 4096
 $app = $null
 $previousArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
@@ -40,11 +46,10 @@ $results = @()
 
 function New-Fixture {
     param([string]$Name)
-    $root = Join-Path $base "$Name-fixture"
-    $project = Join-Path $root 'project'
-    $target = Join-Path $project 'target'
-    $debug = Join-Path $target 'debug'
-    New-Item -ItemType Directory -Force -Path $debug | Out-Null
+    $root = New-FixtureDirectory -Parent $base -Name "$Name-fixture"
+    $project = New-FixtureDirectory -Parent $root -Name 'project'
+    $target = New-FixtureDirectory -Parent $project -Name 'target'
+    $debug = New-FixtureDirectory -Parent $target -Name 'debug'
     Set-Content -LiteralPath (Join-Path $project 'Cargo.toml') -Value "[package]`nname = `"$Name`"`n" -Encoding UTF8
     for ($index = 0; $index -lt 200; $index++) {
         [System.IO.File]::WriteAllBytes((Join-Path $debug "chunk-$index.bin"), $payload)
@@ -69,10 +74,10 @@ function Start-App {
     } else {
         Remove-Item Env:SYSTEM_DOCTOR_CLEANUP_FAULT_DIR -ErrorAction SilentlyContinue
     }
-    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    $null = New-FixtureDirectory -Parent $run.Path -Name (Split-Path -Leaf $DataDir)
     $stderrPath = Join-Path $DataDir 'app-stderr.log'
     $stdoutPath = Join-Path $DataDir 'app-stdout.log'
-    $script:app = Start-Process -FilePath $exePath -PassThru -RedirectStandardError $stderrPath -RedirectStandardOutput $stdoutPath
+    $script:app = Start-OwnedApp -Exe $exePath -DataDir $DataDir -WebViewDir $run.WebView -StderrPath $stderrPath -StdoutPath $stdoutPath
     if (-not (Wait-Condition 40 { $script:app.Refresh(); if ($script:app.HasExited) { return $false }; Test-DashboardWindow -ProcessId $script:app.Id })) {
         throw 'dashboard window did not appear'
     }
@@ -84,12 +89,7 @@ function Start-App {
 function Stop-AppHard {
     if ($null -eq $script:app) { return }
     $script:app.Refresh()
-    if (-not $script:app.HasExited) {
-        Stop-Process -Id $script:app.Id -Force -ErrorAction SilentlyContinue
-    }
-    foreach ($webviewId in @(Get-AppWebViewProcessIds)) {
-        Stop-Process -Id $webviewId -Force -ErrorAction SilentlyContinue
-    }
+    Stop-OwnedProcess $script:app
     $null = Wait-Condition 20 { -not (Get-Process -Id $script:app.Id -ErrorAction SilentlyContinue) }
     Start-Sleep -Milliseconds 800
 }

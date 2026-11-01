@@ -610,7 +610,7 @@ pub fn verify_quarantine_target(
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::path::Path;
@@ -632,7 +632,7 @@ mod win {
         ERROR_SHARING_VIOLATION,
     };
     pub use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
     };
 
     use crate::storage::win::{is_remote_volume as storage_is_remote, wide_path};
@@ -658,6 +658,8 @@ mod win {
         pub attributes: u32,
         pub identity: Option<FileIdentity>,
         pub last_write_unix_ms: Option<u64>,
+        pub link_count: u32,
+        pub file_size: u64,
     }
 
     fn filetime_to_unix_ms(high: u32, low: u32) -> Option<u64> {
@@ -729,6 +731,8 @@ mod win {
                 info.ftLastWriteTime.dwHighDateTime,
                 info.ftLastWriteTime.dwLowDateTime,
             ),
+            link_count: info.nNumberOfLinks,
+            file_size: ((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64,
         })
     }
 
@@ -812,7 +816,7 @@ fn valid_operation_id(value: &str) -> bool {
         })
 }
 
-fn normalize_display(path: PathBuf) -> PathBuf {
+pub(crate) fn normalize_display(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix("\\\\?\\") {
         if let Some(network) = rest.strip_prefix("UNC\\") {
@@ -823,7 +827,7 @@ fn normalize_display(path: PathBuf) -> PathBuf {
     path
 }
 
-fn is_under(root: &Path, candidate: &Path) -> bool {
+pub(crate) fn is_under(root: &Path, candidate: &Path) -> bool {
     let root = root.to_string_lossy().to_ascii_lowercase();
     let root = root.trim_end_matches(['\\', '/']);
     let candidate = candidate.to_string_lossy().to_ascii_lowercase();
@@ -855,7 +859,7 @@ fn chain_has_reparse(root: &Path, relative: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn same_volume(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_volume(left: &Path, right: &Path) -> bool {
     match (existing_volume_root(left), existing_volume_root(right)) {
         (Some(left), Some(right)) => left
             .to_string_lossy()
@@ -865,7 +869,7 @@ fn same_volume(left: &Path, right: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn existing_volume_root(path: &Path) -> Option<PathBuf> {
+pub(crate) fn existing_volume_root(path: &Path) -> Option<PathBuf> {
     let mut current = path;
     loop {
         if current.exists() {
@@ -902,10 +906,11 @@ mod tests {
                 "system-doctor-cleanup-{name}-{}-{id}",
                 std::process::id()
             ));
+            fs::create_dir(&base).expect("new exclusive fixture base");
             let root = base.join("work");
             let recovery = base.join("quarantine");
-            fs::create_dir_all(&root).expect("fixture root");
-            fs::create_dir_all(&recovery).expect("fixture recovery");
+            fs::create_dir(&root).expect("fixture root");
+            fs::create_dir(&recovery).expect("fixture recovery");
             Self { root, recovery }
         }
 
@@ -921,12 +926,6 @@ mod tests {
             fs::write(target.join("debug").join("artifact.bin"), vec![7u8; 4096])
                 .expect("fixture artifact");
             (project, target)
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(self.root.parent().unwrap_or(&self.root));
         }
     }
 
@@ -1265,7 +1264,11 @@ mod tests {
             0,
         )
         .expect("quarantine");
-        fs::remove_dir_all(&moved.quarantine_path).expect("remove captured entry");
+        fs::rename(
+            &moved.quarantine_path,
+            fixture.root.join("preserved-captured-entry"),
+        )
+        .expect("move captured fixture aside");
         fs::create_dir_all(&moved.quarantine_path).expect("impostor");
         let observation = inspect_quarantine_entry(
             &fixture.recovery,

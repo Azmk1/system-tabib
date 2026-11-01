@@ -701,6 +701,7 @@ export interface QuarantineItem {
   detail: string;
   canRestore: boolean;
   lastVerifiedAtUnixMs: number;
+  purge: QuarantinePurgeState | null;
 }
 
 export interface QuarantineInventory {
@@ -716,4 +717,160 @@ export interface QuarantineInventory {
   unknownEntryCount: number;
   limitations: string[];
   detail: string | null;
+}
+
+export type PurgeBlockReason =
+  | 'permanently_disabled'
+  | 'consent_required'
+  | 'preview_expired'
+  | 'preview_mismatch'
+  | 'preview_already_used'
+  | 'authorization_invalid'
+  | 'inventory_changed'
+  | 'no_items'
+  | 'too_many_items'
+  | 'not_captured'
+  | 'already_purged'
+  | 'missing'
+  | 'inaccessible'
+  | 'identity_mismatch'
+  | 'reparse_point'
+  | 'outside_recovery_root'
+  | 'original_path_exists'
+  | 'duplicate_location'
+  | 'uncertain_quarantine_state'
+  | 'journal_unavailable'
+  | 'operation_in_progress'
+  | 'purge_in_progress'
+  | 'subtree_incomplete'
+  | 'hard_link_ambiguous'
+  | 'read_only_content';
+
+export interface PurgePreviewItem {
+  operationId: string;
+  path: string;
+  kind: CleanupTargetKind;
+  quarantinePath: string;
+  identity: FileIdentity;
+  allocatedBytes: number;
+  logicalBytes: number | null;
+  risk: CandidateRisk | null;
+  confidence: StorageConfidence | null;
+  evidence: string | null;
+  impact: string | null;
+  warnings: string[];
+  observedEntries: number;
+  observedFiles: number;
+  observedDirectories: number;
+  hardLinkedFiles: number;
+}
+
+export interface PurgeBlockedItem {
+  operationId: string;
+  path: string;
+  reason: PurgeBlockReason;
+  note: string;
+}
+
+export interface PurgePreview {
+  schemaVersion: number;
+  previewId: string;
+  authorizationToken: string;
+  inventoryRevision: string;
+  createdAtUnixMs: number;
+  expiresAtUnixMs: number;
+  irreversible: boolean;
+  consentStatement: string;
+  items: PurgePreviewItem[];
+  blocked: PurgeBlockedItem[];
+  estimatedAllocatedBytes: number;
+  estimatedLogicalBytes: number;
+  availableBytesAtPreview: number | null;
+  warnings: string[];
+  limitations: string[];
+}
+
+export type PurgeAttemptState =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+export type PurgeItemOutcome =
+  | 'pending'
+  | 'purging'
+  | 'purged'
+  | 'partially_purged'
+  | 'failed'
+  | 'uncertain'
+  | 'not_attempted';
+
+export interface PurgeAuditItem {
+  operationId: string;
+  path: string;
+  quarantinePath: string;
+  identity: FileIdentity;
+  estimatedAllocatedBytes: number;
+  estimatedLogicalBytes: number;
+  outcome: PurgeItemOutcome;
+  note: string;
+  removedFiles: number;
+  removedDirectories: number;
+  removedLogicalBytes: number;
+  verification: string | null;
+}
+
+export interface PurgeAuditRecord {
+  schemaVersion: number;
+  attemptId: string;
+  previewId: string;
+  authorizationFingerprint: string;
+  inventoryRevision: string;
+  consentStatement: string;
+  consentedAtUnixMs: number;
+  startedAtUnixMs: number;
+  finishedAtUnixMs: number | null;
+  state: PurgeAttemptState;
+  items: PurgeAuditItem[];
+  beforeAvailableBytes: number | null;
+  afterAvailableBytes: number | null;
+  observedReclaimedBytes: number | null;
+  removedLogicalBytes: number;
+  note: string | null;
+}
+
+export interface PurgeProgress {
+  attemptId: string;
+  state: PurgeAttemptState;
+  startedAtUnixMs: number;
+  currentOperationId: string | null;
+  currentPath: string | null;
+  completedItems: number;
+  totalItems: number;
+  entriesDeleted: number;
+  cancelRequested: boolean;
+}
+
+export interface PurgeDashboard {
+  available: boolean;
+  detail: string | null;
+  active: PurgeProgress | null;
+  attempts: PurgeAuditRecord[];
+  consentStatement: string;
+  recoveryRoot: string;
+}
+
+export interface QuarantinePurgeState {
+  attemptId: string;
+  state: PurgeAttemptState;
+  outcome: PurgeItemOutcome;
+  recordedAtUnixMs: number;
+  note: string;
+  removedFiles: number;
+  removedDirectories: number;
+  removedLogicalBytes: number;
+  verification: string | null;
 }

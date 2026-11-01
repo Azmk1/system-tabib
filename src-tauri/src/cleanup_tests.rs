@@ -18,12 +18,53 @@ struct Fixture {
 impl Fixture {
     fn new(name: &str) -> Self {
         let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let base = PathBuf::from(format!(
-            "C:\\temp\\system-doctor-p2c-{name}-{}-{id}",
-            std::process::id()
+        let run_id = std::env::var("SYSTEM_DOCTOR_TEST_RUN_ID")
+            .expect("tests require a verified SYSTEM_DOCTOR_TEST_RUN_ID");
+        assert!(
+            run_id.len() == 32
+                && run_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "invalid fixture run identifier"
+        );
+        let manifest = fs::canonicalize(env!("CARGO_MANIFEST_DIR")).expect("manifest path");
+        let documents = manifest
+            .ancestors()
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("Documents"))
+            })
+            .expect("workspace Documents ancestor");
+        let parent = documents.parent().expect("fixture parent");
+        let run = parent.join(format!("SystemDoctorPhase2E-{run_id}"));
+        assert!(
+            !doctor_core::cleanup::is_protected_cleanup_path(&run.to_string_lossy()),
+            "fixture root is protected"
+        );
+        assert!(
+            !fs::symlink_metadata(&run)
+                .expect("fixture run root")
+                .file_type()
+                .is_symlink(),
+            "fixture root is a link"
+        );
+        assert_eq!(
+            fs::canonicalize(&run).expect("canonical fixture root"),
+            run,
+            "fixture root was redirected"
+        );
+        assert!(
+            run.join(format!("run-{run_id}.marker")).is_file(),
+            "fixture run marker missing"
+        );
+        let base = run.join(format!(
+            "shell-{name}-{}-{}-{id}",
+            std::process::id(),
+            now_ms()
         ));
+        fs::create_dir(&base).expect("unique fixture root");
         let root = base.join("work");
-        fs::create_dir_all(&root).expect("fixture root");
+        fs::create_dir(&root).expect("fixture work directory");
         Self { base, root }
     }
 
@@ -51,12 +92,6 @@ impl Fixture {
 
     fn service(&self) -> CleanupService {
         CleanupService::from_base(self.base.join("app"))
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
     }
 }
 
@@ -231,7 +266,7 @@ fn a_changed_second_target_stops_the_batch_as_partial() {
             now_ms(),
         )
         .expect("preview");
-    fs::remove_dir_all(&second).expect("remove old target");
+    fs::rename(&second, fixture.base.join("preserved-old-target")).expect("move old target aside");
     fs::create_dir_all(&second).expect("replacement target");
     fs::write(second.join("replacement.txt"), b"changed").expect("replacement file");
     service
@@ -541,9 +576,10 @@ fn quarantine_inventory_flags_missing_collision_and_identity_changes() {
     let collision = service.inventory().expect("inventory").items.remove(0);
     assert_eq!(collision.status, QuarantineStatus::Inconsistent);
     assert!(!collision.can_restore);
-    fs::remove_dir_all(&target).expect("remove recreated original");
+    fs::remove_dir(&target).expect("remove empty recreated original");
 
-    fs::remove_dir_all(&quarantine).expect("remove quarantine");
+    fs::rename(&quarantine, fixture.base.join("preserved-quarantine"))
+        .expect("move quarantine aside");
     let missing = service.inventory().expect("inventory").items.remove(0);
     assert_eq!(missing.status, QuarantineStatus::Missing);
     assert!(!missing.can_restore);
@@ -733,4 +769,534 @@ fn corrupt_journal_blocks_cleanup_instead_of_resetting_history() {
             .is_err()
     );
     service.shutdown();
+}
+
+use doctor_core::cleanup::QuarantineItem;
+
+fn capture_one(service: &CleanupService, fixture: &Fixture) -> QuarantineItem {
+    let scan = fixture.scan();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["project\\target".into()],
+            now_ms(),
+        )
+        .expect("cleanup preview");
+    service
+        .execute(&preview.preview_id, true, &scan, now_ms())
+        .expect("cleanup execute");
+    wait_terminal(service);
+    let inventory = service.inventory().expect("inventory");
+    assert_eq!(inventory.captured_count, 1);
+    inventory.items.into_iter().next().expect("captured item")
+}
+
+fn selection(item: &QuarantineItem) -> Vec<PurgeSelection> {
+    vec![PurgeSelection {
+        operation_id: item.operation_id.clone(),
+        path: item.path.clone(),
+    }]
+}
+
+#[cfg(any())]
+fn wait_purge(service: &CleanupService) -> PurgeDashboard {
+    for _ in 0..500 {
+        let dashboard = service.purge_status();
+        if dashboard.active.is_none()
+            && dashboard
+                .attempts
+                .last()
+                .is_some_and(|attempt| attempt.state.is_terminal())
+        {
+            return dashboard;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("purge did not reach a terminal state");
+}
+
+// Future destructive prototype test: excluded while purge is disabled.
+#[cfg(any())]
+#[test]
+fn purge_requires_token_sentence_and_confirmation_then_removes_only_quarantine() {
+    let fixture = Fixture::new("purge-roundtrip");
+    let target = fixture.project("project");
+    let service = fixture.service();
+    let item = capture_one(&service, &fixture);
+    let quarantine = item.quarantine_path.clone().expect("quarantine path");
+
+    let preview = service
+        .purge_preview(selection(&item), now_ms())
+        .expect("purge preview");
+    assert_eq!(preview.items.len(), 1);
+    assert_eq!(preview.consent_statement, PURGE_CONSENT_STATEMENT);
+    assert!(preview.authorization_token.starts_with("ptk-"));
+    assert!(!preview.inventory_revision.is_empty());
+    assert!(quarantine_exists(&quarantine));
+
+    assert!(
+        service
+            .purge_execute(
+                &preview.preview_id,
+                "wrong-token",
+                PURGE_CONSENT_STATEMENT,
+                true,
+                now_ms(),
+            )
+            .is_err()
+    );
+    assert!(
+        service
+            .purge_execute(
+                &preview.preview_id,
+                &preview.authorization_token,
+                "I agree",
+                true,
+                now_ms(),
+            )
+            .is_err()
+    );
+    assert!(
+        service
+            .purge_execute(
+                &preview.preview_id,
+                &preview.authorization_token,
+                PURGE_CONSENT_STATEMENT,
+                false,
+                now_ms(),
+            )
+            .is_err()
+    );
+    assert!(quarantine_exists(&quarantine));
+    assert!(service.purge_status().attempts.is_empty());
+
+    service
+        .purge_execute(
+            &preview.preview_id,
+            &preview.authorization_token,
+            PURGE_CONSENT_STATEMENT,
+            true,
+            now_ms(),
+        )
+        .expect("authorized purge");
+    let dashboard = wait_purge(&service);
+    let attempt = dashboard.attempts.last().expect("attempt");
+    assert_eq!(attempt.state, PurgeAttemptState::Completed);
+    assert_eq!(attempt.items[0].outcome, PurgeItemOutcome::Purged);
+    assert!(attempt.items[0].verification.is_some());
+    assert!(attempt.observed_reclaimed_bytes.is_some());
+    assert!(!quarantine_exists(&quarantine));
+    assert!(!target.exists(), "the original path is never touched");
+
+    let inventory = service.inventory().expect("inventory");
+    let purged = inventory.items[0].purge.as_ref().expect("purge state");
+    assert_eq!(purged.outcome, PurgeItemOutcome::Purged);
+    assert!(
+        service
+            .restore(&item.operation_id, &item.path, true, now_ms())
+            .is_err(),
+        "a purged entry cannot be restored"
+    );
+    service.shutdown();
+}
+
+// Future destructive prototype test: excluded while purge is disabled.
+#[cfg(any())]
+#[test]
+fn simultaneous_purge_redemption_consumes_the_token_once() {
+    use std::sync::Barrier;
+
+    let fixture = Fixture::new("purge-race");
+    fixture.project("project");
+    let service = fixture.service();
+    let item = capture_one(&service, &fixture);
+    let preview = service
+        .purge_preview(selection(&item), now_ms())
+        .expect("purge preview");
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let service = service.clone();
+        let barrier = Arc::clone(&barrier);
+        let preview_id = preview.preview_id.clone();
+        let token = preview.authorization_token.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            service
+                .purge_execute(&preview_id, &token, PURGE_CONSENT_STATEMENT, true, now_ms())
+                .map(|_| ())
+        }));
+    }
+    let results: Vec<Result<(), String>> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("thread"))
+        .collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let dashboard = wait_purge(&service);
+    assert_eq!(dashboard.attempts.len(), 1);
+    assert_eq!(
+        dashboard.attempts[0]
+            .items
+            .iter()
+            .filter(|item| item.outcome == PurgeItemOutcome::Purged)
+            .count(),
+        1
+    );
+    service.shutdown();
+}
+
+// Future destructive prototype test: excluded while purge is disabled.
+#[cfg(any())]
+#[test]
+fn a_changed_inventory_revision_invalidates_the_purge_preview() {
+    let fixture = Fixture::new("purge-revision");
+    fixture.project("project");
+    fixture.project("second");
+    let service = fixture.service();
+    let first = capture_one(&service, &fixture);
+    let purge_preview = service
+        .purge_preview(selection(&first), now_ms())
+        .expect("purge preview");
+
+    let scan = fixture.scan();
+    let cleanup_preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["second\\target".into()],
+            now_ms(),
+        )
+        .expect("second cleanup preview");
+    service
+        .execute(&cleanup_preview.preview_id, true, &scan, now_ms())
+        .expect("second move");
+    wait_terminal(&service);
+
+    let error = service
+        .purge_execute(
+            &purge_preview.preview_id,
+            &purge_preview.authorization_token,
+            PURGE_CONSENT_STATEMENT,
+            true,
+            now_ms(),
+        )
+        .expect_err("a changed captured set must require a new review");
+    assert!(
+        error.contains("inventory changed") || error.contains("quarantine inventory changed"),
+        "unexpected error: {error}"
+    );
+
+    let inventory = service.inventory().expect("inventory");
+    let both = inventory.items.clone();
+    assert_eq!(both.len(), 2);
+    let fresh = service
+        .purge_preview(
+            both.iter()
+                .map(|item| PurgeSelection {
+                    operation_id: item.operation_id.clone(),
+                    path: item.path.clone(),
+                })
+                .collect(),
+            now_ms(),
+        )
+        .expect("fresh review");
+    assert_eq!(fresh.items.len(), 2);
+    service
+        .purge_execute(
+            &fresh.preview_id,
+            &fresh.authorization_token,
+            PURGE_CONSENT_STATEMENT,
+            true,
+            now_ms(),
+        )
+        .expect("fresh purge");
+    let dashboard = wait_purge(&service);
+    assert_eq!(dashboard.attempts.len(), 1);
+    assert_eq!(dashboard.attempts[0].state, PurgeAttemptState::Completed);
+    service.shutdown();
+}
+
+#[test]
+fn a_corrupt_purge_audit_blocks_purge_but_not_reversible_cleanup() {
+    let fixture = Fixture::new("purge-corrupt-audit");
+    fs::create_dir_all(fixture.base.join("app")).expect("app dir");
+    fs::write(
+        fixture.base.join("app").join("purge-audit.json"),
+        b"{not valid json",
+    )
+    .expect("corrupt audit");
+    let service = fixture.service();
+    let status = service.purge_status();
+    assert!(!status.available);
+    assert!(
+        status
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("could not be read"))
+    );
+
+    fixture.project("project");
+    let scan = fixture.scan();
+    let preview = service
+        .preview(
+            &fixture.root,
+            &scan,
+            vec!["project\\target".into()],
+            now_ms(),
+        )
+        .expect("cleanup remains available");
+    service
+        .execute(&preview.preview_id, true, &scan, now_ms())
+        .expect("cleanup execute");
+    wait_terminal(&service);
+    assert!(service.inventory().unwrap_err().contains("purge audit"));
+    let error = service
+        .restore("any", "project\target", true, now_ms())
+        .unwrap_err();
+    assert!(error.contains("purge audit is unavailable"));
+    assert_eq!(
+        fs::read(fixture.base.join("app").join("purge-audit.json")).unwrap(),
+        b"{not valid json"
+    );
+    service.shutdown();
+}
+
+#[test]
+fn a_restart_reconciles_an_interrupted_purge_as_uncertain_and_never_retries() {
+    check_interrupted_purge_restart(false);
+}
+
+#[test]
+fn a_missing_quarantine_after_interruption_remains_uncertain() {
+    check_interrupted_purge_restart(true);
+}
+
+fn check_interrupted_purge_restart(missing: bool) {
+    let fixture = Fixture::new("purge-restart");
+    fixture.project("project");
+    let service = fixture.service();
+    let item = capture_one(&service, &fixture);
+    let quarantine = item.quarantine_path.clone().expect("quarantine path");
+    if missing {
+        fs::rename(&quarantine, fixture.base.join("preserved-missing-entry"))
+            .expect("move fixture entry aside");
+    }
+    let attempt_id = "pa-interrupted".to_string();
+    let mut audit = serde_json::json!({
+        "schemaVersion": 1,
+        "attempts": [{
+            "schemaVersion": 1,
+            "attemptId": attempt_id,
+            "previewId": "pur-1",
+            "authorizationFingerprint": "fingerprint",
+            "inventoryRevision": "revision",
+            "consentStatement": PURGE_CONSENT_STATEMENT,
+            "consentedAtUnixMs": 1,
+            "startedAtUnixMs": 1,
+            "finishedAtUnixMs": null,
+            "state": "running",
+            "items": [{
+                "operationId": item.operation_id,
+                "path": item.path,
+                "quarantinePath": quarantine,
+                "identity": {
+                    "volumeSerial": item.identity.volume_serial,
+                    "fileId": item.identity.file_id
+                },
+                "estimatedAllocatedBytes": item.allocated_bytes,
+                "estimatedLogicalBytes": item.logical_bytes.unwrap_or(0),
+                "outcome": "purging",
+                "note": "deletion was starting",
+                "removedFiles": 0,
+                "removedDirectories": 0,
+                "removedLogicalBytes": 0,
+                "verification": null
+            }],
+            "beforeAvailableBytes": 1024,
+            "afterAvailableBytes": null,
+            "observedReclaimedBytes": null,
+            "removedLogicalBytes": 0,
+            "note": null
+        }]
+    });
+    let mut later = audit["attempts"][0].clone();
+    later["attemptId"] = serde_json::json!("pa-later-not-attempted");
+    later["state"] = serde_json::json!("failed");
+    later["finishedAtUnixMs"] = serde_json::json!(2);
+    later["items"][0]["outcome"] = serde_json::json!("not_attempted");
+    audit["attempts"].as_array_mut().unwrap().push(later);
+    fs::write(
+        fixture.base.join("app").join("purge-audit.json"),
+        serde_json::to_vec_pretty(&audit).expect("json"),
+    )
+    .expect("write audit");
+    service.shutdown();
+    drop(service);
+
+    let restarted = fixture.service();
+    let status = restarted.purge_status();
+    assert!(!status.available);
+    assert!(status.detail.as_deref().unwrap().contains("disabled"));
+    let attempt = status.attempts.first().expect("attempt");
+    assert_eq!(attempt.state, PurgeAttemptState::Interrupted);
+    assert_eq!(attempt.items[0].outcome, PurgeItemOutcome::Uncertain);
+    assert_eq!(attempt.after_available_bytes, None);
+    assert_eq!(attempt.observed_reclaimed_bytes, None);
+    assert!(
+        attempt.items[0]
+            .verification
+            .as_deref()
+            .is_some_and(|verification| verification.contains(if missing {
+                "not found"
+            } else {
+                "still exists"
+            }))
+    );
+    assert_eq!(quarantine_exists(&quarantine), !missing);
+    if missing {
+        assert_eq!(
+            fs::read(
+                fixture
+                    .base
+                    .join("preserved-missing-entry")
+                    .join("debug")
+                    .join("artifact.bin")
+            )
+            .unwrap(),
+            vec![3u8; 8192]
+        );
+    }
+    let inventory = restarted.inventory().expect("inventory");
+    assert!(!inventory.items[0].can_restore);
+    assert_eq!(
+        inventory.items[0].purge.as_ref().map(|purge| purge.outcome),
+        Some(PurgeItemOutcome::Uncertain)
+    );
+    assert!(
+        restarted
+            .purge_preview(selection(&inventory.items[0]), now_ms())
+            .is_err(),
+        "an uncertain irreversible outcome cannot be re-authorized"
+    );
+    assert!(
+        restarted
+            .restore(&item.operation_id, &item.path, true, now_ms())
+            .is_err(),
+        "an interrupted purge is not described as recoverable"
+    );
+    restarted.shutdown();
+    drop(restarted);
+    let again = fixture.service();
+    let persisted = again.purge_status();
+    assert_eq!(
+        persisted.attempts[0].items[0].outcome,
+        PurgeItemOutcome::Uncertain
+    );
+    assert_eq!(persisted.attempts[0].observed_reclaimed_bytes, None);
+    assert!(
+        again
+            .restore(&item.operation_id, &item.path, true, now_ms())
+            .is_err()
+    );
+    again.shutdown();
+}
+
+fn quarantine_exists(path: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+#[test]
+fn purge_is_fail_closed_until_safety_guarantees_are_available() {
+    let fixture = Fixture::new("purge-safety-gate");
+    fixture.project("project");
+    let service = fixture.service();
+    let item = capture_one(&service, &fixture);
+    let quarantine = item.quarantine_path.as_deref().unwrap();
+    let evidence = Path::new(quarantine).join("debug").join("artifact.bin");
+    assert_eq!(
+        service
+            .purge_preview(selection(&item), now_ms())
+            .unwrap_err(),
+        PURGE_SAFETY_BLOCKER
+    );
+    assert_eq!(
+        service
+            .purge_execute("preview", "token", PURGE_CONSENT_STATEMENT, true, now_ms())
+            .unwrap_err(),
+        PURGE_SAFETY_BLOCKER
+    );
+    for (preview, token, acknowledgement, confirmed, time) in [
+        ("", "", "", false, 0),
+        (
+            "invented",
+            "invented",
+            PURGE_CONSENT_STATEMENT,
+            true,
+            u64::MAX,
+        ),
+        ("preview", "token", PURGE_CONSENT_STATEMENT, true, now_ms()),
+    ] {
+        for _ in 0..2 {
+            assert_eq!(
+                service
+                    .purge_execute(preview, token, acknowledgement, confirmed, time)
+                    .unwrap_err(),
+                PURGE_SAFETY_BLOCKER
+            );
+        }
+    }
+    assert_eq!(
+        service.purge_preview(Vec::new(), 0).unwrap_err(),
+        PURGE_SAFETY_BLOCKER
+    );
+    assert_eq!(fs::read(&evidence).unwrap(), vec![3u8; 8192]);
+    assert!(!service.purge_status().available);
+    assert!(service.purge_status().attempts.is_empty());
+    service
+        .restore(&item.operation_id, &item.path, true, now_ms())
+        .expect("restore remains available");
+    assert!(
+        fixture
+            .root
+            .join("project")
+            .join("target")
+            .join("debug")
+            .join("artifact.bin")
+            .exists()
+    );
+    service.shutdown();
+}
+
+#[test]
+fn unreadable_purge_audit_blocks_inventory_and_restore() {
+    let fixture = Fixture::new("purge-unreadable");
+    let path = fixture.base.join("app").join("purge-audit.json");
+    fs::create_dir_all(&path).expect("create directory at audit path");
+    let service = fixture.service();
+    assert!(!service.purge_status().available);
+    assert!(service.inventory().unwrap_err().contains("purge audit"));
+    assert!(
+        service
+            .restore("operation", "target", true, now_ms())
+            .unwrap_err()
+            .contains("purge audit")
+    );
+    assert!(path.is_dir());
+    service.shutdown();
+}
+
+#[test]
+fn restore_refuses_when_the_purge_audit_is_unavailable() {
+    let service = CleanupService::unavailable("test".into());
+    {
+        let mut inner = service.lock();
+        inner.journal_error = None;
+        inner.purge_error = Some("corrupt purge audit".into());
+    }
+    let error = service
+        .restore("operation", "target", true, now_ms())
+        .unwrap_err();
+    assert!(error.contains("restore is blocked because the purge audit is unavailable"));
+    assert!(error.contains("corrupt purge audit"));
 }

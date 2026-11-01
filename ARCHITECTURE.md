@@ -3,7 +3,8 @@
 **Status:** Phase 0 approved with revisions. The **lifecycle/budget spike, the
 store/platform increment and the Phase 1 notification increment are implemented**
 (see §17.2–17.3 and [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.8; the
-notification increment awaits review); the rest of Phase 1 is not started.
+notification increment awaits review). Phase 2A–2E are implemented and the
+Phase 2E stabilization gate passed (§18); the rest of Phase 1 is not started.
 
 System Doctor observes a machine continuously, explains abnormal behaviour from
 measurable evidence, and — only with explicit, scoped permission — performs a
@@ -1335,3 +1336,36 @@ The 25 MiB budget still covers main + WAL; SHM is a transient 32,768 B index and
 is reported separately. The 10.1 s teardown is a recorded miss of the 10 s bound;
 the 488 ms pass is a max outlier below the p95 position, not a p95 miss. Neither
 changed a budget. Full evidence: [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.7.
+
+---
+
+## 18. Phase 2E stabilization (verified 2026-11-01)
+
+Phase 2E changed no write capability. It added a dormant purge prototype and then
+denied it at every boundary, hardened the cleanup audit and restore paths, and
+rebuilt the acceptance harnesses.
+
+**Boundaries.** `doctor-core::purge` keeps the model, reconciliation and audit
+retention, but the policy denies every preview. `doctor-platform` returns a denial
+before touching the filesystem and compiles its destructive test source only under
+`#[cfg(any())]`. The shell's `require_purge_safety()` refuses both preview and
+execution, and the React panel disables and guards its controls. No layer accepts
+an exported plan, replay or hand-built token as authorization.
+
+**Audit.** Attempts are retained; a full journal refuses new ones. Unreadable or
+corrupt audit history fails closed: inventory, restore and purge are blocked, and
+restore is refused for any recorded outcome other than `NotAttempted`.
+
+**Harnesses.** Acceptance fixtures are confined to one authorized root
+(`C:\SystemDoctorTestFixtures`) with one exclusive run directory per run, a marker
+file, reparse-point refusal and isolated `LOCALAPPDATA`/`WEBVIEW2_USER_DATA_FOLDER`.
+Processes are tracked by PID and creation time; WebView2 ownership follows the
+launched process's ancestor chain; termination refuses untracked processes. A
+self-test proves the refusals. Irreversible purge and the fault-injection crash
+harness remain disabled.
+
+**Measured.** Release `system-doctor.exe` 5,491,200 B,
+`b1d998c6d542515966cad91b9e5df270cc2c731b4d788f92cad283470540303e`; 236 workspace
+tests; 20/20 lifecycle cycles twice; tray reopen 86 ms, quit 220 ms; 605.9 s closed
+dashboard at 0.284 % of one core and 11.93 MB private p95; 3 fixture moves and 3
+restores with an empty quarantine. Details: `docs/PROGRESS.md` Phase 2E.

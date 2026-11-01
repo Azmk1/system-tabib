@@ -7,6 +7,8 @@ import type {
   ExportedPlan,
   NotificationDashboard,
   PlanValidation,
+  PurgeDashboard,
+  PurgePreview,
   QuarantineInventory,
   RevalidationRecord,
   StoragePlan,
@@ -179,4 +181,44 @@ export async function restoreStorageCleanupTarget(
     path,
     confirmed,
   });
+}
+
+export async function previewPermanentPurge(
+  selection: { operationId: string; path: string }[],
+): Promise<PurgePreview> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<PurgePreview>('preview_permanent_purge', { selection });
+}
+
+export async function executePermanentPurge(
+  previewId: string,
+  authorizationToken: string,
+  acknowledgement: string,
+  confirmed: boolean,
+): Promise<PurgeDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<PurgeDashboard>('execute_permanent_purge', {
+    previewId,
+    authorizationToken,
+    acknowledgement,
+    confirmed,
+  });
+}
+
+export async function fetchPurgeStatus(): Promise<PurgeDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<PurgeDashboard>('purge_status');
+}
+
+export async function cancelPermanentPurge(): Promise<PurgeDashboard> {
+  if (!isDesktopShell()) {
+    throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
+  }
+  return invoke<PurgeDashboard>('cancel_purge');
 }

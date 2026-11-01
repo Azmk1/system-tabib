@@ -1,5 +1,71 @@
 # Progress
 
+## Phase 2E — stabilization gate passed, permanent purge still disabled
+
+Phase 2E added no new write capability. Its only product change is that the
+dormant permanent-purge prototype is now **denied in every layer** — core policy,
+platform executor, Tauri command surface and the frontend — and the acceptance
+harnesses were rebuilt around one authorized fixture root and verified process
+ownership.
+
+**Why purge is blocked.** The prototype deletes descendants through paths rather
+than a fully verified non-following handle-relative chain, so a reparse or
+ancestor substitution between verification and deletion can redirect it. Nested
+content identity is not proven unchanged, and the traversal can collect unbounded
+names. An irreversible action cannot be shipped on that evidence.
+
+**How the gate is enforced.**
+
+- `doctor-core::purge` keeps the dormant model and reconciliation logic but its
+  policy denies every preview, including malformed, expired, replayed and
+  manually constructed authorization. A full audit journal refuses new attempts;
+  existing attempts are retained rather than pruned.
+- `doctor-platform`'s executor returns a denial before any filesystem call. Its
+  destructive test source is excluded with `#[cfg(any())]` so it can be reviewed
+  but never compiled into a test binary.
+- The Tauri command surface refuses preview and execution unconditionally, and
+  the frontend disables review and execute controls and guards their handlers, so
+  a stale or hand-built payload cannot reach the backend.
+- Unreadable audit history fails closed: inventory and restore are blocked, and
+  restore is refused for any recorded outcome other than `NotAttempted`.
+- Protected-path policy was not weakened. Rust tests that need a cleanup fixture
+  use an explicitly authorized root outside the repository.
+
+**Acceptance harness repair.** Fixtures now live only in
+`C:\SystemDoctorTestFixtures`, in one exclusively created `run-<guid>` directory
+per run with a marker file. The shared library refuses an unverified root, a
+preexisting fixture, a reparse-point path, a foreign application-data location and
+an unrelated process. Application data and the WebView2 profile are scoped into
+the run directory. Processes are tracked by PID and creation time, WebView2
+ownership is derived from the launched process's ancestor chain, and termination
+refuses anything the harness did not start. `scripts/crash-purge.ps1` (irreversible)
+and `scripts/crash-cleanup.ps1` (needs a non-canonical fault build) remain
+unconditionally disabled, and `scripts/spike-cdp.mjs` rejects every `purge*`
+action.
+
+**Verified results (final artifact `system-doctor.exe`, 5,491,200 B,
+`b1d998c6d542515966cad91b9e5df270cc2c731b4d788f92cad283470540303e`).**
+
+| Gate | Result |
+|---|---|
+| Harness self-test | 13/13 unsafe inputs refused; unrelated PowerShell and WebView2 processes survived |
+| A — focused safety/audit | 35 tests: 13 core purge, 1 platform denial, 21 shell cleanup/audit |
+| B — workspace/fmt/clippy | 236 tests passed; `fmt --check` clean; `clippy -D warnings` clean |
+| C — frontend | typecheck clean; production build 313.89 kB JS / 39.16 kB CSS |
+| D — canonical release | `tauri build --no-bundle --features custom-protocol`, 3 m 02 s |
+| E — lifecycle ×2 | 20/20 cycles each; startup 708/661 ms; first close 427/470 ms; quit 555/539 ms; 0 WebView2 survivors |
+| F — native tray | menu `Open Dashboard`/`Quit System Doctor`; reopen 86 ms; ready 984 ms; quit 220 ms, exit 0; 0 survivors |
+| G — endurance (closed) | 605.9 s; 0.284 % of one core; 11.93 MB private p95; 34.18 MB tree p95; 618 samples; 0 WebView2 |
+| H — quarantine/restore | 4 candidates, 3 moved and 3 restored; preview 0.52 s; execute 0.53 s; quarantine empty after restore |
+
+**Remaining unfinished.** Permanent deletion is not implemented and must not be
+enabled from this state: the traversal, content-identity and bounded-name problems
+above still need a redesign and a separate safety review with irreversible-action
+consent. Purge acceptance was never run. The two crash harnesses stay disabled.
+Fixture run directories are intentionally left in place rather than recursively
+deleted.
+
+
 ## Phase 2D — Quarantine inventory, recovery proof and purge contract (implemented 2026-10-31; awaiting review)
 
 Phase 2D adds no second write action. It makes Phase 2C's quarantine accountable:

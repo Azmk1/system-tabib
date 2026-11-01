@@ -26,7 +26,7 @@ impl Fixture {
             "doctor-storage-{}-{tag}-{nanos}",
             std::process::id()
         ));
-        fs::create_dir_all(&root).expect("fixture root");
+        fs::create_dir(&root).expect("new exclusive fixture root");
         Self { root }
     }
 
@@ -36,12 +36,6 @@ impl Fixture {
             fs::create_dir_all(parent).expect("fixture parent");
         }
         fs::write(path, vec![b'x'; bytes]).expect("fixture file");
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -398,7 +392,11 @@ fn revalidation_detects_current_changed_and_missing_candidates() {
         doctor_core::storage_plan::RevalidationStatus::Changed
     );
 
-    fs::remove_dir_all(fixture.root.join("project\\node_modules")).expect("remove candidate");
+    fs::rename(
+        fixture.root.join("project").join("node_modules"),
+        fixture.root.join("preserved-node-modules"),
+    )
+    .expect("move candidate aside");
     let missing = revalidate_candidate(&fixture.root, &target, 3);
     assert_eq!(
         missing.status,
