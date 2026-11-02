@@ -89,7 +89,7 @@ function Start-App {
 function Stop-AppHard {
     if ($null -eq $script:app) { return }
     $script:app.Refresh()
-    Stop-OwnedProcess $script:app
+    $null = Stop-OwnedProcess $script:app
     $null = Wait-Condition 20 { -not (Get-Process -Id $script:app.Id -ErrorAction SilentlyContinue) }
     Start-Sleep -Milliseconds 800
 }

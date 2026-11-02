@@ -486,3 +486,30 @@ An action may ship only with all of the following:
 
 If any item is missing, the action is not exposed in the UI at all — not hidden
 behind a flag, not "experimental".
+
+---
+
+## 14. Read-only investigation (Phase 3A)
+
+Startup and background-process investigation is a read-only feature and is
+constrained accordingly:
+
+- It reads Run values, StartupApproved metadata, Startup folder entries, service
+  configuration and TaskCache entries. It never writes or deletes a registry
+  value, changes a service, enables or disables a task, edits a shortcut, or
+  resolves a shortcut by launching it.
+- It reuses the existing process sampler. It never terminates, suspends or
+  changes a process, and it never elevates.
+- `TaskCache` records are displayed only as partial cache evidence. The product
+  never presents them as verified scheduled tasks, and missing or denied data is
+  shown as unavailable rather than as an empty result.
+- Publisher and signature are unverified in v1. The UI says so; a filename is
+  never treated as publisher evidence.
+- Approval metadata that is absent or unrecognised is `unknown`, not enabled or
+  disabled. A path match does not establish that a startup entry launched the
+  process, and a missing match does not prove it is stopped.
+- No finding labels a process unnecessary or malicious, and no service is
+  recommended for disabling.
+- Acceptance harnesses do not terminate processes. Lifecycle shutdown is a
+  graceful window-close request; if it fails, the failure is recorded and the
+  process is left untouched. Fixtures live only in the authorized root.

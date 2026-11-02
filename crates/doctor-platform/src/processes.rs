@@ -135,13 +135,15 @@ mod platform {
                 let pid = entry.th32ProcessID;
                 let name = process_name(&entry);
                 if pid != 0 {
-                    let observed = observe_process(
+                    let mut observed = observe_process(
                         pid,
                         &name,
                         captured_at_ms,
                         self.core_count,
                         &self.baseline,
                     );
+                    observed.entry.parent_pid =
+                        (entry.th32ParentProcessID != 0).then_some(entry.th32ParentProcessID);
                     open_micros = open_micros.saturating_add(observed.open_micros);
                     cpu_micros = cpu_micros.saturating_add(observed.cpu_micros);
                     memory_micros = memory_micros.saturating_add(observed.memory_micros);
@@ -259,6 +261,7 @@ mod platform {
                     pid,
                     started_at_ms: 0,
                     name: name.to_string(),
+                    parent_pid: None,
                     status,
                     access: ProcessAccess::Denied,
                     access_note: Some(format!("OpenProcess denied (Windows error {error})")),
@@ -318,6 +321,7 @@ mod platform {
             pid,
             started_at_ms,
             name: name.to_string(),
+            parent_pid: None,
             status: ProcessStatus::Running,
             access,
             access_note: if access_notes.is_empty() {

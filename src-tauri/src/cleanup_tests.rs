@@ -15,48 +15,97 @@ struct Fixture {
     root: PathBuf,
 }
 
-impl Fixture {
-    fn new(name: &str) -> Self {
-        let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let run_id = std::env::var("SYSTEM_DOCTOR_TEST_RUN_ID")
-            .expect("tests require a verified SYSTEM_DOCTOR_TEST_RUN_ID");
+/// The one authorized fixture root. Rust tests never create files outside it.
+fn authorized_fixture_root() -> PathBuf {
+    PathBuf::from(r"C:\SystemDoctorTestFixtures")
+}
+
+/// One run directory per test binary invocation, or the acceptance run named by
+/// the harness. The marker and the absence of a reparse point are verified
+/// before any fixture is created.
+fn fixture_run() -> &'static PathBuf {
+    static RUN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        let root = authorized_fixture_root();
         assert!(
-            run_id.len() == 32
-                && run_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
-            "invalid fixture run identifier"
+            root.is_dir(),
+            "authorized fixture root {} is missing",
+            root.display()
         );
-        let manifest = fs::canonicalize(env!("CARGO_MANIFEST_DIR")).expect("manifest path");
-        let documents = manifest
-            .ancestors()
-            .find(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("Documents"))
-            })
-            .expect("workspace Documents ancestor");
-        let parent = documents.parent().expect("fixture parent");
-        let run = parent.join(format!("SystemDoctorPhase2E-{run_id}"));
+        let (run_id, run) = match std::env::var("SYSTEM_DOCTOR_TEST_RUN_ID") {
+            Ok(run_id) => {
+                assert!(
+                    run_id.len() == 32
+                        && run_id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+                    "invalid fixture run identifier"
+                );
+                let run = root.join(format!("run-{run_id}"));
+                (run_id, run)
+            }
+            Err(_) => {
+                let run_id = format!(
+                    "{:032x}",
+                    (u128::from(std::process::id()) << 64) ^ u128::from(now_ms())
+                );
+                let run = root.join(format!("run-{run_id}"));
+                fs::create_dir(&run).expect("exclusive fixture run directory");
+                fs::write(run.join("run.marker"), &run_id).expect("fixture run marker");
+                (run_id, run)
+            }
+        };
         assert!(
             !doctor_core::cleanup::is_protected_cleanup_path(&run.to_string_lossy()),
             "fixture root is protected"
         );
+        assert_eq!(
+            run.parent(),
+            Some(root.as_path()),
+            "fixture run does not sit directly under the authorized root"
+        );
+        let metadata = fs::symlink_metadata(&run).expect("fixture run root");
         assert!(
-            !fs::symlink_metadata(&run)
-                .expect("fixture run root")
-                .file_type()
-                .is_symlink(),
-            "fixture root is a link"
+            !metadata.file_type().is_symlink(),
+            "fixture run root is a link"
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_eq!(
+                metadata.file_attributes() & 0x400,
+                0,
+                "fixture run root is a reparse point"
+            );
+        }
+        let canonical = fs::canonicalize(&run).expect("canonical fixture run root");
+        let normalize = |path: &std::path::Path| {
+            let text = path.to_string_lossy();
+            text.strip_prefix(r"\\?\")
+                .unwrap_or(&text)
+                .trim_end_matches('\\')
+                .to_ascii_lowercase()
+        };
+        assert_eq!(
+            normalize(&canonical),
+            normalize(&run),
+            "fixture run root was redirected"
         );
         assert_eq!(
-            fs::canonicalize(&run).expect("canonical fixture root"),
-            run,
-            "fixture root was redirected"
+            fs::read_to_string(run.join("run.marker"))
+                .expect("fixture run marker")
+                .trim(),
+            run_id,
+            "fixture run marker does not match"
         );
-        assert!(
-            run.join(format!("run-{run_id}.marker")).is_file(),
-            "fixture run marker missing"
-        );
+        run
+    })
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let run = fixture_run();
         let base = run.join(format!(
             "shell-{name}-{}-{}-{id}",
             std::process::id(),

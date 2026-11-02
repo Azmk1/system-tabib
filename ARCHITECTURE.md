@@ -4,7 +4,9 @@
 store/platform increment and the Phase 1 notification increment are implemented**
 (see §17.2–17.3 and [`docs/PROGRESS.md`](docs/PROGRESS.md) §3.8; the
 notification increment awaits review). Phase 2A–2E are implemented and the
-Phase 2E stabilization gate passed (§18); the rest of Phase 1 is not started.
+Phase 2E stabilization gate passed (§18). The Phase 3A read-only startup and
+background investigator is implemented and awaits review (§19); the rest of
+Phase 3, and Phase 1's remainder, are not started.
 
 System Doctor observes a machine continuously, explains abnormal behaviour from
 measurable evidence, and — only with explicit, scoped permission — performs a
@@ -1369,3 +1371,39 @@ harness remain disabled.
 tests; 20/20 lifecycle cycles twice; tray reopen 86 ms, quit 220 ms; 605.9 s closed
 dashboard at 0.284 % of one core and 11.93 MB private p95; 3 fixture moves and 3
 restores with an empty quarantine. Details: `docs/PROGRESS.md` Phase 2E.
+
+---
+
+## 19. Phase 3A — Startup and background investigator (read-only, verified 2026-11-02)
+
+Phase 3A is an on-demand read path. `doctor-platform::startup` owns the inventory
+and the process-context lookup; the Tauri command `inspect_startup` takes one
+`investigation_snapshot()` from the existing `ProcessMonitorHandle`, runs the
+worker on `spawn_blocking`, and registers a cancellation flag that window close
+sets. There is no second sampler and no background inventory.
+
+**Inventory.** Registry Run values are read once for HKCU and in both views for
+HKLM. StartupApproved values supply enabled/disabled state when their binary
+prefix is recognised; everything else is `unknown`. Startup folders contribute
+directory entries, not resolved shortcut targets. The service registry supplies
+configured Start/Type/ImagePath for Automatic, Manual and Disabled services;
+boot/system/driver types are excluded and runtime state is not queried. Scheduled
+tasks are read from the TaskCache tree and are explicitly partial evidence.
+
+**Snapshot contract.** The process view carries PID + creation time identity,
+CPU share, private commit, working set, access state, path and session. Path and
+session are returned only when the process creation time still matches the sampled
+identity, so a recycled PID cannot contribute a misleading path. A sample older
+than 15 s is stale, and matches are labelled as belonging to that sample. The
+collector's 512-row cap and the inventory's 2,048-item/10 s bounds are reported
+rather than silently truncating.
+
+**Observations.** Running-entry associations require an unambiguous absolute
+`.exe` command and a fresh sample. Sustained CPU and memory-growth findings come
+from the existing process rules; private commit at or above 1 GiB is added as a
+direct observation, with single-sample and sustained wording kept distinct.
+Publisher identity is not inferred. No finding recommends disabling a service.
+
+**Read-only enforcement.** The module performs no registry, service, task,
+filesystem or process mutation. A unit test scans its own source for those APIs so
+a future edit fails the suite instead of silently widening the surface.

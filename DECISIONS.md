@@ -1262,3 +1262,86 @@ unchanged.
 their fixture directories behind for manual removal. Harness reports now live with
 their fixtures instead of in the repository. The irreversible and fault-injection
 harnesses stay disabled until separately reviewed.
+
+---
+
+## ADR-054 — Reuse the process monitor's latest snapshot for startup investigation
+
+**Context.** Phase 3A needs process CPU, private commit, working set, paths and
+running-state associations. A second collector would double the cost, could
+disagree with the Memory Investigator, and would create a continuous background
+job the phase does not authorise.
+
+**Decision.** Expose `investigation_snapshot()` on the existing
+`ProcessMonitorHandle`: one read lock returns the latest collector pass and the
+dashboard shortlist/history. The startup worker clones that snapshot once, adds
+path/session only when the creation time still matches, and computes no CPU delta.
+
+**Rejected:** a second five-second sampler; deriving CPU from two ad-hoc
+`GetProcessTimes` calls; exposing process rows without creation-time identity.
+
+**Consequences.** The two views cannot disagree about a sample. Inventory cost is
+one bounded clone plus per-row queries, measured at 49 ms on the acceptance host.
+The snapshot can be up to one interval old; the report shows its age and marks
+samples older than 15 s stale.
+
+---
+
+## ADR-055 — TaskCache is partial evidence, never a task enumeration
+
+**Context.** Synchronous Task Scheduler RPC can block indefinitely, hidden tasks
+are common without elevation, and this phase forbids killing a helper. Presenting
+cached task names as current tasks would overstate what was verified.
+
+**Decision.** Read the bounded `TaskCache\Tree` registry tree, label the source
+`partial` or `unavailable`, and state that triggers, actions, enablement and
+current existence are unverified. Do not query Task Scheduler in v1.
+
+**Rejected:** synchronous `ITaskService::Connect` in the request worker; a
+throwaway helper process that would have to be terminated on timeout; treating an
+empty cache as "no tasks".
+
+**Consequences.** Task evidence is useful but incomplete, and the report is
+`partial` on Windows whenever this source is present. Bounded enumeration belongs
+to Phase 3B with its own timeout and safety review.
+
+---
+
+## ADR-056 — Defer publisher verification rather than infer it
+
+**Context.** Signature verification needs a trust decision (which roots, revocation
+and catalog handling), can block on network revocation checks, and a filename is
+not identity. Phase 3A can ship useful inventory without it.
+
+**Decision.** Mark publisher/signature as unverified in v1 and add no heuristic.
+Whether to verify signatures and how to report untrusted-but-valid publishers is a
+Phase 3B decision.
+
+**Rejected:** "signed by Microsoft" inferred from a path; a filename allowlist;
+calling WinVerifyTrust without a revocation/timeout policy.
+
+**Consequences.** Users see commands and paths but not a trust badge. Nothing
+claims an entry is trustworthy.
+
+---
+
+## ADR-057 — Acceptance shutdown is graceful-only
+
+**Context.** Phase 3A forbids process termination. The inherited harness
+`Stop-OwnedProcess` called `Stop-Process -Force`, which could kill the app and
+its WebView2 children after a failed lifecycle check, hiding the failure and
+violating the boundary.
+
+**Decision.** `Stop-OwnedProcess` requests `CloseMainWindow` for the tracked
+process, waits up to 15 s, and otherwise records a warning and leaves the process
+untouched. Ownership is still checked by PID, creation time and name. Forced
+termination is removed from the shared library and guarded against by the harness
+self-test.
+
+**Rejected:** killing only app-owned WebView2 children; terminating by executable
+name; silently reusing an existing app instance.
+
+**Consequences.** A failed graceful shutdown leaves a process for manual review,
+which is the honest outcome. Crash and irreversible-purge harnesses stay disabled
+because they require fault injection or deletion, not because they are needed for
+this gate.

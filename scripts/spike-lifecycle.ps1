@@ -221,8 +221,8 @@ try {
     $result | ConvertTo-Json -Depth 6
 }
 finally {
-    Stop-OwnedProcess $second
-    Stop-OwnedProcess $app
+    $null = Stop-OwnedProcess $second
+    $null = Stop-OwnedProcess $app
     if ($null -eq $previousArgs) {
         Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
     } else {

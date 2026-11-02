@@ -348,6 +348,7 @@ mod tests {
             pid: 42,
             started_at_ms: 1,
             name: name.into(),
+            parent_pid: None,
             status: ProcessStatus::Running,
             access: ProcessAccess::Complete,
             access_note: None,

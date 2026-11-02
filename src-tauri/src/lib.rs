@@ -19,6 +19,7 @@ compile_error!(
 );
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,7 +38,8 @@ use doctor_core::{
     ProcessDashboard, ProcessMonitorConfig, ProcessMonitorHandle, ReportObserver, SampleObserver,
 };
 use doctor_platform::{
-    PlatformProcessCollector, StorageScanHandle, SysCollector, revalidate_candidate,
+    PlatformProcessCollector, StartupReport, StorageScanHandle, SysCollector, revalidate_candidate,
+    startup_inventory,
 };
 use doctor_store::{StoreConfig, StoreHandle, StoreState, StoreStatus, default_db_path, start};
 use notifications::{NotificationService, default_state_path};
@@ -86,6 +88,7 @@ struct AppState {
     store: Mutex<Option<StoreHandle>>,
     notifications: Mutex<Option<Arc<NotificationService>>>,
     storage: Mutex<Option<StorageScanHandle>>,
+    startup_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl AppState {
@@ -214,6 +217,57 @@ fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, S
         processes,
         notifications,
     })
+}
+
+#[tauri::command]
+async fn inspect_startup(state: State<'_, AppState>) -> Result<StartupReport, String> {
+    let (collection, dashboard) = {
+        let slot = state.lock_processes();
+        let monitor = slot
+            .handle
+            .as_ref()
+            .ok_or("process monitor is unavailable")?;
+        monitor.investigation_snapshot()
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = state
+            .startup_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if active.is_some() {
+            return Err("startup inventory already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let worker_cancel = Arc::clone(&cancel);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        startup_inventory(collection, dashboard, &worker_cancel)
+    })
+    .await;
+    let mut active = state
+        .startup_cancel
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if active
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, &cancel))
+    {
+        *active = None;
+    }
+    result.map_err(|e| format!("startup inventory worker failed: {e}"))
+}
+
+#[tauri::command]
+fn cancel_startup_inventory(state: State<'_, AppState>) {
+    if let Some(cancel) = state
+        .startup_cancel
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
+        cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 #[tauri::command]
@@ -777,9 +831,12 @@ pub fn run() {
             store: Mutex::new(None),
             notifications: Mutex::new(None),
             storage: Mutex::new(None),
+            startup_cancel: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard_state,
+            inspect_startup,
+            cancel_startup_inventory,
             set_sampling_interval,
             set_notifications_enabled,
             snooze_notifications,
@@ -935,6 +992,7 @@ pub fn run() {
                 // the sampler is untouched. An on-demand scan stops because its
                 // only consumer is about to disappear.
                 api.prevent_close();
+                if let Some(state) = window.try_state::<AppState>() { cancel_startup_inventory(state); }
                 if let Some(state) = window.try_state::<AppState>()
                     && let Some(handle) = state.lock_storage().as_ref()
                 {

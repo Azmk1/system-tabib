@@ -453,7 +453,7 @@ try {
         }
     }
     [NativeTrayMenu]::PressEscape()
-    Stop-OwnedProcess $app
+    $null = Stop-OwnedProcess $app
     if ($null -eq $previousArgs) {
         Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
     } else {

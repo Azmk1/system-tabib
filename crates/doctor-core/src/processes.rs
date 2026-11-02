@@ -79,6 +79,8 @@ pub struct ProcessEntry {
     pub pid: u32,
     pub started_at_ms: u64,
     pub name: String,
+    /// Parent PID from the same snapshot, not a verified process identity.
+    pub parent_pid: Option<u32>,
     pub status: ProcessStatus,
     pub access: ProcessAccess,
     /// Platform error context, never a raw path or a secret.
@@ -286,6 +288,7 @@ impl ProcessMonitorConfig {
 struct ProcessShared {
     config: ProcessMonitorConfig,
     dashboard: ProcessDashboard,
+    latest: Option<ProcessCollection>,
     histories: HashMap<ProcessKey, VecDeque<ProcessHistoryPoint>>,
     stats: ProcessSamplerStats,
 }
@@ -362,6 +365,7 @@ impl ProcessMonitorHandle {
                 stats: ProcessSamplerStats::new(config.history_capacity),
                 error: None,
             },
+            latest: None,
             histories: HashMap::new(),
             stats: ProcessSamplerStats::new(config.history_capacity),
         }));
@@ -395,7 +399,9 @@ impl ProcessMonitorHandle {
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let config = state.config;
-                    let dashboard = build_dashboard(collection, gap, config, &mut state.histories);
+                    let dashboard =
+                        build_dashboard(collection.clone(), gap, config, &mut state.histories);
+                    state.latest = Some(collection);
                     state
                         .stats
                         .record(micros, dashboard.stats.tracked_processes);
@@ -422,6 +428,12 @@ impl ProcessMonitorHandle {
 
     pub fn dashboard(&self) -> ProcessDashboard {
         self.read().dashboard.clone()
+    }
+
+    /// Read the collector pass and its shortlist/history under the same lock.
+    pub fn investigation_snapshot(&self) -> (Option<ProcessCollection>, ProcessDashboard) {
+        let state = self.read();
+        (state.latest.clone(), state.dashboard.clone())
     }
 
     pub fn shutdown(&mut self) {
@@ -573,6 +585,7 @@ mod tests {
             pid,
             started_at_ms,
             name: format!("proc-{pid}"),
+            parent_pid: None,
             status: ProcessStatus::Running,
             access: ProcessAccess::Complete,
             access_note: None,

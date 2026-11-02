@@ -71,7 +71,7 @@ finally {
                 $null = Wait-Condition 10 { $app.HasExited }
             } catch { }
         }
-        Stop-OwnedProcess $app
+        $null = Stop-OwnedProcess $app
     }
     if ($null -eq $previousData) { Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue } else { $env:LOCALAPPDATA = $previousData }
     if ($null -eq $previousArgs) { Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue } else { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previousArgs }

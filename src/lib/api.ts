@@ -14,6 +14,7 @@ import type {
   StoragePlan,
   StoragePlanRequest,
   StorageStatus,
+  StartupReport,
 } from './types';
 
 /**
@@ -221,4 +222,12 @@ export async function cancelPermanentPurge(): Promise<PurgeDashboard> {
     throw new EngineUnavailableError('The diagnostic engine is not available in a browser.');
   }
   return invoke<PurgeDashboard>('cancel_purge');
+}
+
+export async function inspectStartup(): Promise<StartupReport> {
+  if (!isDesktopShell()) throw new EngineUnavailableError('Desktop shell required.');
+  return invoke<StartupReport>('inspect_startup');
+}
+export async function cancelStartupInventory(): Promise<void> {
+  if (isDesktopShell()) await invoke('cancel_startup_inventory');
 }

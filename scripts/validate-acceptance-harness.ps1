@@ -98,6 +98,17 @@ $null = Test-Refused 'permanent purge naming' {
     Assert-NoPurgeAction -Action 'execute_permanent_purge'
 }
 
+$libraryText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'acceptance-lib.ps1') -Raw
+if ($libraryText -match 'Stop-Process') {
+    $failures.Add('acceptance-lib.ps1 still terminates processes')
+}
+foreach ($name in @('spike-lifecycle.ps1', 'tray-lifecycle.ps1', 'measure-spike.ps1')) {
+    $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot $name) -Raw
+    if ($text -match 'Stop-Process\s+-Id[^\r\n]*-Force') {
+        $failures.Add("$name still force-terminates processes")
+    }
+}
+
 $result = [ordered]@{
     mode = 'harness-self-test'
     run = $run.Path

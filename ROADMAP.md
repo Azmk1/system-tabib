@@ -281,6 +281,20 @@ Startup inventory stays read-only in Phase 3. Startup *management* moves to a
 later phase with its own review (publisher identity, machine-wide entries,
 restore tests, interference confirmation).
 
+### Phase 3A — Startup and background investigator v1 (implemented 2026-11-02; awaiting review)
+
+Read-only inventory of HKCU/HKLM Run keys, StartupApproved state, current-user and
+common Startup folders, configured services and TaskCache evidence, with a reused
+five-second process snapshot, sample-age and permission reporting, and
+deterministic observations. Scheduled tasks are explicitly partial evidence and
+publisher verification is deferred. Acceptance uses graceful-only shutdown and
+fixtures only under `C:\SystemDoctorTestFixtures`. Startup management remains
+out of scope.
+
+**Phase 3B candidates:** publisher/signature verification; bounded Task Scheduler
+enumeration; shortcut target resolution; service runtime and trigger state;
+per-user sessions; restart and impact evidence from retained samples.
+
 **Gate:**
 
 - On a stock Windows 11 machine, zero critical false positives across all checks

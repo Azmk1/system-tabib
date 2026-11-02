@@ -110,12 +110,30 @@ function Get-Percentile {
     return [double]$sorted[$index]
 }
 
+# Process shutdown lives in acceptance-lib.ps1 and is graceful-only.
+
+# Fallback for harnesses that do not source acceptance-lib.ps1. Graceful only;
+# tracked-ownership checks live in acceptance-lib.ps1, whose definition wins
+# when both files are sourced.
 function Stop-OwnedProcess {
     param($Process)
-    if ($null -ne $Process) {
-        $Process.Refresh()
-        if (-not $Process.HasExited) {
-            Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+    $result = [pscustomobject]@{ Id = $null; Closed = $false; Requested = $false; Message = '' }
+    if ($null -eq $Process) { return $result }
+    $Process.Refresh()
+    $result.Id = [int]$Process.Id
+    if ($Process.HasExited) { $result.Closed = $true; $result.Message = 'already exited'; return $result }
+    try { $result.Requested = $Process.CloseMainWindow() } catch { $result.Requested = $false }
+    if ($result.Requested) {
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($watch.Elapsed.TotalSeconds -lt 15) {
+            $Process.Refresh()
+            if ($Process.HasExited) { $result.Closed = $true; $result.Message = 'closed gracefully'; break }
+            Start-Sleep -Milliseconds 200
         }
     }
+    if (-not $result.Closed) {
+        $result.Message = 'graceful close failed; process left untouched'
+        Write-Warning $result.Message
+    }
+    return $result
 }

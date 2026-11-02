@@ -157,6 +157,7 @@ export interface ProcessEntry {
   pid: number;
   startedAtMs: number;
   name: string;
+  parentPid: number | null;
   status: ProcessStatus;
   access: ProcessAccess;
   accessNote: string | null;
@@ -873,4 +874,44 @@ export interface QuarantinePurgeState {
   removedDirectories: number;
   removedLogicalBytes: number;
   verification: string | null;
+}
+
+export interface StartupItem {
+  name: string;
+  category: string;
+  source: string;
+  mechanism: string;
+  command: string | null;
+  enabled: boolean | null;
+  runningPids: number[];
+  runningKnown: boolean;
+  confidence: string;
+  evidence: string;
+  limitation: string;
+}
+
+export type StartupSourceStatus = 'complete' | 'partial' | 'unavailable';
+
+export interface StartupSource {
+  name: string;
+  status: StartupSourceStatus;
+  items: number;
+  detail: string;
+}
+
+export interface BackgroundProcess extends ProcessEntry {
+  executable: string | null;
+  sessionId: number | null;
+}
+
+export interface StartupReport {
+  capturedAtMs: number;
+  sampledAtMs: number;
+  sampleAgeMs: number;
+  items: StartupItem[];
+  processes: BackgroundProcess[];
+  findings: string[];
+  limitations: string[];
+  sources: StartupSource[];
+  partial: boolean;
 }

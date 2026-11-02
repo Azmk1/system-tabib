@@ -293,45 +293,71 @@ function Get-OwnedWebViewProcessIds {
     return $owned
 }
 
-function Stop-VerifiedProcess {
+function Wait-ProcessExit {
     param(
-        [Parameter(Mandatory)][int]$ProcessId,
-        [string]$ExpectedName
+        [Parameter(Mandatory)][System.Diagnostics.Process]$Process,
+        [int]$TimeoutSeconds = 15
     )
-    $live = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-    if ($null -eq $live) { return }
-    if ($ExpectedName -and $live.ProcessName -ne $ExpectedName) {
-        throw "refusing to stop process $ProcessId`: name $($live.ProcessName) is not $ExpectedName"
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        $Process.Refresh()
+        if ($Process.HasExited) { return $true }
+        Start-Sleep -Milliseconds 200
     }
-    $record = Get-OwnedProcessRecord -ProcessId $ProcessId
-    if ($null -ne $record -and $live.StartTime.ToUniversalTime().Ticks -ne $record.CreationUtcTicks) {
-        throw "refusing to stop process $ProcessId`: its creation time changed"
-    }
-    Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
+    $Process.Refresh()
+    return $Process.HasExited
 }
 
+# Graceful shutdown only. Requests that the tracked process's main window close
+# and never terminates it. A request that does not succeed leaves the process
+# untouched and says so; callers record the failure in their result.
 function Stop-OwnedProcess {
     param($Process)
-    if ($null -eq $Process) { return }
+    $result = [pscustomobject]@{ Id = $null; Closed = $false; Requested = $false; Message = '' }
+    if ($null -eq $Process) {
+        $result.Message = 'no process was supplied'
+        return $result
+    }
     $id = [int]$Process.Id
+    $result.Id = $id
     $record = Get-OwnedProcessRecord -ProcessId $id
     if ($null -eq $record) {
-        throw "refusing to stop process $id`: this harness did not launch it"
+        throw ('refusing to stop process ' + $id + ': this harness did not launch it')
+    }
+    $Process.Refresh()
+    if ($Process.HasExited) {
+        $result.Closed = $true
+        $result.Message = 'already exited'
+        return $result
     }
     $live = Get-Process -Id $id -ErrorAction SilentlyContinue
-    if ($null -eq $live) { return }
+    if ($null -eq $live) {
+        $result.Closed = $true
+        $result.Message = 'already exited'
+        return $result
+    }
     if ($live.StartTime.ToUniversalTime().Ticks -ne $record.CreationUtcTicks) {
-        throw "refusing to stop process $id`: creation time does not match the launched process"
+        throw ('refusing to stop process ' + $id + ': creation time does not match the launched process')
     }
     if ($live.ProcessName -ne $record.Name) {
-        throw "refusing to stop process $id`: name $($live.ProcessName) does not match $($record.Name)"
+        throw ('refusing to stop process ' + $id + ': name ' + $live.ProcessName + ' does not match ' + $record.Name)
     }
-    # Collect this host's own WebView2 descendants before the parent disappears.
-    foreach ($webviewId in @(Get-OwnedWebViewProcessIds -RootIds @($id))) {
-        Stop-VerifiedProcess -ProcessId $webviewId -ExpectedName 'msedgewebview2'
+    try {
+        $result.Requested = $Process.CloseMainWindow()
+    } catch {
+        $result.Requested = $false
+        $result.Message = ('graceful close request failed: ' + $_)
     }
-    Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
-    $null = Wait-Condition 10 { -not (Get-Process -Id $id -ErrorAction SilentlyContinue) }
+    if ($result.Requested) {
+        $result.Closed = Wait-ProcessExit -Process $Process -TimeoutSeconds 15
+    }
+    if ($result.Closed) {
+        $result.Message = 'closed gracefully'
+    } elseif (-not $result.Message) {
+        $result.Message = ('graceful close did not exit process ' + $id + ' within 15s; process left untouched')
+        Write-Warning $result.Message
+    }
+    return $result
 }
 
 function Assert-NoPurgeAction {

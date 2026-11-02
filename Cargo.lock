@@ -823,6 +823,7 @@ name = "doctor-platform"
 version = "0.1.0"
 dependencies = [
  "doctor-core",
+ "serde",
  "sysinfo",
  "windows-sys 0.61.2",
 ]

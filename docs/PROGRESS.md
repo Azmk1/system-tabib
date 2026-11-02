@@ -1,5 +1,139 @@
 # Progress
 
+## Phase 3A — Read-only startup and background-process investigator v1 (2026-11-02)
+
+Phase 3A adds no write path. It inventories the sign-in mechanisms Windows exposes
+without elevation and reuses the existing five-second process sampler for a
+bounded background-process view.
+
+### Supported sources
+
+| Source | What is read | Status |
+|---|---|---|
+| HKCU Run | values once (the key is shared between registry views) | complete where readable |
+| HKLM Run | 64-bit and 32-bit views | complete where readable |
+| StartupApproved | Run and StartupFolder binary state | enabled, disabled or **unknown**; never guessed |
+| Startup folders | current-user and common | directory entries; shortcut targets unresolved |
+| Services | Start, Type, ImagePath, DisplayName | Automatic, Manual and Disabled; boot/system/driver entries excluded; runtime state not queried |
+| Scheduled tasks | TaskCache registry tree | **partial evidence only**; Task Scheduler was not queried |
+
+### Why scheduled tasks are partial
+
+Task Scheduler enumeration can block indefinitely on a slow or protected task
+store. This phase forbids killing a helper and forbids elevation, so it reads the
+bounded `TaskCache\Tree` registry cache instead. That names cached tasks but does
+not prove an action, trigger, enablement or current existence. The source is
+labelled `partial` or `unavailable`, and the UI says the cache is not an
+enumeration. On the acceptance machine the key was unreadable; the report said so
+rather than presenting an empty list as truth.
+
+### Process snapshot
+
+The investigator calls `ProcessMonitorHandle::investigation_snapshot()` once. It
+returns the latest collector pass and its shortlist/history under one lock. No
+second sampler exists and no CPU delta is recomputed. Rows carry PID + creation
+time, CPU, private commit, working set, access state and — only when the creation
+time still matches — executable path and session. The collector's 512-row cap is
+reported when it is hit.
+
+### Honesty rules
+
+- A sample older than 15 s is labelled stale; running matches describe that sample,
+  not the present. A path match does not prove the Run entry launched the process.
+- A missing match does not prove an app is stopped. Unknown approval is not
+  disabled. A source that is missing, denied or capped is not an empty source.
+- Findings reuse the existing sustained-CPU and private-growth rules. Additive
+  observations cover 1 GiB+ private commit, labelled single-sample or sustained
+  across retained history. No process is called unnecessary, malicious or safe to
+  disable; a service is never recommended for disabling.
+- Publisher/signature verification is deferred to Phase 3B. No filename heuristic
+  stands in for a signature, and the UI marks the publisher as unverified.
+
+### Bounds and cancellation
+
+One on-demand worker, a cooperative cancellation flag, a 10 s elapsed budget
+checked between registry, folder and task steps, and a 2,048-item cap. Win32
+registry calls cannot be interrupted mid-call; the report says when the budget,
+cap or cancellation stopped collection. Closing the window requests cancellation.
+
+### Read-only guarantee
+
+A unit test scans the platform source for mutating or terminating APIs (registry
+write/delete, service control, process creation/termination, filesystem
+write/delete, shell execute, Task Scheduler). Any future introduction fails the
+suite. There is no elevation, no startup disabling, no service change, no registry
+write and no automatic optimization.
+
+### Acceptance infrastructure repaired
+
+- Rust shell fixtures moved out of the user profile and into
+  `C:\SystemDoctorTestFixtures\run-<id>`. One verified run is used per test
+  binary, its marker content is checked, reparse points and redirected roots are
+  refused, and no fixture is created outside that root.
+- `Stop-OwnedProcess` is graceful-only: it requests that the tracked process's
+  main window close and never calls `Stop-Process`. A failed request leaves the
+  process untouched and is warned. The duplicate forced-stop helper in
+  `spike-lib.ps1` was removed, with a graceful fallback for harnesses that do not
+  source `acceptance-lib.ps1`.
+- The harness self-test now also fails if `acceptance-lib.ps1` or the Phase 3A
+  lifecycle/endurance harnesses reintroduce a forced `Stop-Process`.
+- Crash and irreversible-purge harnesses remain disabled. No purge test ran and
+  protected-path policy was not changed.
+
+### Verified results
+
+| Gate | Result |
+|---|---|
+| Focused startup tests | 14 passed: registry parsing, folder parsing, approval state, service/driver filtering, staleness, identity matching, caps, cancellation, partial sources, read-only source scan |
+| Full Rust workspace | 250 passed, 1 ignored (the live-machine acceptance test, run separately); 0 failed |
+| Formatting / strict Clippy | `cargo fmt --all -- --check` clean; `clippy --workspace --all-targets -D warnings` clean |
+| Frontend | typecheck clean; production build 322.66 kB JS / 39.16 kB CSS |
+| Canonical release | 5,550,080 B; SHA-256 `169c6ab0470cefd0f5bf6900fc466a634ed7a5812e8845266ae8d42968a8d719` |
+| Lifecycle ×2 | 20/20 cycles each. Run 1: startup 795 ms, first close 1,119 ms, quit 560 ms. Run 2: 611 ms, 473 ms, 517 ms. Both: sampling and process sampling continued with the window closed; 0 WebView2 survivors; exit 0 |
+| Native tray | menu `Open Dashboard` / `Quit System Doctor`; reopen 72 ms, ready 575 ms, quit 235 ms, exit 0, 0 survivors |
+| Endurance (closed dashboard, 600 s) | 600 s with the dashboard closed: 607 ms launch to window; 0.337 % of one core (0.0281 % of all cores); 11.94 MB private p95 (12.44 MB max); 40.96 MB working-set p95; WebView2 released; pass |
+| Harness self-test | 13/13 unsafe inputs refused; unrelated PowerShell and WebView2 processes survived |
+
+### Real-machine inventory (acceptance host)
+
+- 406 entries and 348 process rows in 49 ms, sample age 577 ms.
+- 15 Run values: 10 current-user and 5 machine; StartupApproved marked 4 enabled,
+  10 disabled and 1 unknown. 1 Startup-folder shortcut (Tailscale, disabled).
+- 390 service entries; 447 boot/system/driver entries were excluded.
+- Scheduled tasks: `unavailable` — the TaskCache key could not be read without
+  elevation, so no task evidence was shown.
+- 7 findings, all direct or reused evidence. Example: Adobe Acrobat Synchronizer's
+  executable was sampled in two processes; the finding states that this does not
+  prove the Run entry started them.
+
+### Task Manager comparison
+
+`Get-Process` reported 344 processes while the app retained 348 sampled rows;
+the difference is inaccessible system processes and sampling skew. The top
+working-set rows agree within measurement noise: Roblox Studio 2.13 GB vs 1.99 GB,
+node 751 MB vs 674 MB, ChatGPT 484 MB vs 478 MB, Edge 429 MB vs 402 MB. Private
+commit is deliberately not compared to Task Manager's private working set.
+
+### Known limits and deferred work
+
+- Task Scheduler enumeration, task actions/triggers and enablement.
+- Shortcut (`.lnk`/`.url`) target resolution and per-user approval for shortcuts.
+- Publisher/signature verification; service runtime state and triggers; delayed
+  automatic starts.
+- Foreground vs background classification and restart/impact history. The snapshot
+  includes every sampled process, not only background ones.
+- 32-bit-only Windows and localization of indirect service display names.
+- TaskCache readability depends on privileges; the UI reports the gap.
+
+### Proposed Phase 3B scope
+
+Publisher and signature verification for inventory targets; bounded Task
+Scheduler enumeration with an explicit timeout and no forced helper termination;
+shortcut target resolution; service runtime state and trigger configuration;
+per-user sessions; and restart/impact evidence from retained samples. Any startup
+*management* remains a separate reviewed write phase.
+
+
 ## Phase 2E — stabilization gate passed, permanent purge still disabled
 
 Phase 2E added no new write capability. Its only product change is that the
