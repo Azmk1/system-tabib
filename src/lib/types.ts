@@ -915,3 +915,130 @@ export interface StartupReport {
   sources: StartupSource[];
   partial: boolean;
 }
+
+export type PressureLevel = 'low' | 'moderate' | 'high' | 'critical';
+export type TrendDirection = 'rising' | 'falling' | 'flat';
+
+export interface MemoryTrend {
+  direction: TrendDirection;
+  changePctPoints: number;
+  fromPct: number;
+  toPct: number;
+  spanMs: number;
+  samples: number;
+}
+
+export interface PrivateTrend {
+  direction: TrendDirection;
+  changeBytes: number;
+  changePct: number;
+  spanMs: number;
+  samples: number;
+}
+
+export interface PerformanceMemory {
+  totalPhysicalBytes: number;
+  availablePhysicalBytes: number;
+  usedPhysicalBytes: number;
+  usedPct: number;
+  committedBytes: number;
+  commitLimitBytes: number;
+  commitPct: number | null;
+  systemCacheBytes: number | null;
+  kernelPagedBytes: number | null;
+  kernelNonpagedBytes: number | null;
+  processWorkingSetSumBytes: number;
+  processPrivateCommittedSumBytes: number;
+  observedProcesses: number;
+  inaccessibleProcesses: number;
+  workingSetNotCoveredBytes: number | null;
+  level: PressureLevel;
+  trend: MemoryTrend | null;
+  explanation: string;
+  notes: string[];
+}
+
+export interface CpuImpact {
+  totalPct: number | null;
+  averagePct: number | null;
+  peakPct: number | null;
+  windowMs: number;
+  samples: number;
+  logicalCores: number;
+  sustainedProcesses: number;
+  repeatedHighProcesses: number;
+  transientHighProcesses: number;
+  explanation: string;
+}
+
+export interface ProcessContribution {
+  pid: number;
+  startedAtMs: number;
+  name: string;
+  privateCommittedBytes: number | null;
+  workingSetBytes: number | null;
+  cpuOneCorePct: number | null;
+  cpuTotalPct: number | null;
+  shareOfPrivateSumPct: number | null;
+  shareOfWorkingSumPct: number | null;
+  historySamples: number;
+  privateTrend: PrivateTrend | null;
+  startupItem: string | null;
+}
+
+export interface StartupSourceLine {
+  name: string;
+  status: StartupSourceStatus;
+  items: number;
+}
+
+export interface StartupProcessMatch {
+  pid: number;
+  startedAtMs: number;
+  name: string;
+  privateCommittedBytes: number | null;
+  workingSetBytes: number | null;
+  cpuOneCorePct: number | null;
+  cpuTotalPct: number | null;
+  historySamples: number;
+  confidence: Confidence;
+  basis: string;
+}
+
+export interface StartupAssociation {
+  name: string;
+  source: string;
+  mechanism: string;
+  command: string | null;
+  enabled: boolean | null;
+  matches: StartupProcessMatch[];
+}
+
+export interface StartupImpact {
+  ran: boolean;
+  stale: boolean;
+  partial: boolean;
+  capturedAtMs: number;
+  sampleAgeMs: number;
+  itemCount: number;
+  enabledCount: number;
+  matchedItems: number;
+  sources: StartupSourceLine[];
+  associations: StartupAssociation[];
+  limitations: string[];
+}
+
+export interface PerformanceReport {
+  generatedAtMs: number;
+  sampledAtMs: number;
+  sampleAgeMs: number;
+  logicalCores: number;
+  memory: PerformanceMemory | null;
+  cpu: CpuImpact;
+  contributors: ProcessContribution[];
+  startup: StartupImpact;
+  findings: Finding[];
+  rulesEvaluated: number;
+  status: HealthStatus;
+  limitations: string[];
+}

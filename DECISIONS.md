@@ -1345,3 +1345,104 @@ name; silently reusing an existing app instance.
 which is the honest outcome. Crash and irreversible-purge harnesses stay disabled
 because they require fault injection or deletion, not because they are needed for
 this gate.
+
+## ADR-058 — Performance analysis is a pure function over existing snapshots
+
+**Context.** Phase 3B needs system-wide pressure, per-process attribution and CPU
+history. A second sampler would double cost, drift from the process identities and
+compete with the five-second cadence.
+
+**Decision.** `doctor-core::performance::analyze` consumes the existing process
+collector pass, the dashboard shortlist with history, the one-second system
+history and the cached startup report. It starts no thread and reads no OS data.
+The shell's `inspect_performance` only snapshots those existing structures.
+
+**Rejected:** a new performance-monitor service; a second CPU delta; persisting
+analysis snapshots per tick.
+
+**Consequences.** The report is deterministic and cheap, but it cannot be fresher
+than the retained sample. Staleness and sample age are part of the output.
+
+## ADR-059 — Memory counters stay overlapping observations
+
+**Context.** Windows exposes physical used, per-process working sets, private
+commit, commit charge, system cache and kernel memory. Adding them produces a
+number larger than RAM and invites false "unaccounted memory" claims.
+
+**Decision.** The report displays each family separately. The only subtraction is
+`used physical - readable working-set sum`, named `workingSetNotCoveredBytes` and
+annotated as coverage, not an attributed partition. Pressure is the maximum of
+physical and commit bands; commit-only pressure has its own finding.
+
+**Rejected:** an additive memory pie chart; treating private commit as RAM;
+printing a single "other processes" bucket.
+
+**Consequences.** Users must read two or three numbers, but the tool does not
+manufacture a partition it cannot measure.
+
+## ADR-060 — Reuse process rules and identity for CPU attribution
+
+**Context.** Phase 1 already classifies sustained CPU and private growth with
+tested thresholds and PID/creation-time identity. Re-deriving them in Phase 3B
+would drift and could attribute activity to a recycled PID.
+
+**Decision.** Performance analysis merges history by `ProcessKey`, reuses the
+process-rule findings, and counts sustained/repeated/transient activity with the
+same thresholds. It never sums per-process CPU into the system total. Elevated
+total CPU without a sustained lead is explicitly unattributed.
+
+**Rejected:** a second normalization; attributing total CPU to the largest
+process; treating one high sample as sustained.
+
+**Consequences.** The Performance view and Memory Investigator agree by
+construction, and both preserve the same uncertainty.
+
+## ADR-061 — Startup correlation is path evidence, never causation
+
+**Context.** A startup entry and a running process can share an executable path
+because the entry launched it, because the user launched it, or because another
+mechanism did.
+
+**Decision.** Reuse only exact-path matches from the Startup Investigator, verify
+the process identity again, and report confidence Medium for a fresh single match
+or Low for stale/multiple matches. Wording says "associated" and states that a
+path match does not prove launch. Disabled entries cannot generate a startup
+resource finding. The cached report is cleared on window close, and "inventory not
+run" is distinct from "no match".
+
+**Rejected:** filename matching; parent-PID inference; treating a disabled entry's
+running process as startup impact; claiming a startup cause.
+
+**Consequences.** The correlation is useful but deliberately weak evidence, and
+the UI must show the limitation every time.
+
+## ADR-062 — Bounded synchronous analysis, no cancellation surface
+
+**Context.** The startup inventory can block on OS calls and is cancellable. The
+performance report is derived entirely from already-captured, capped structures.
+
+**Decision.** Analyze synchronously in the command, cap contributors at 12,
+startup associations at 20, system history at 60 and rely on the existing process
+caps. Expose no cancel command, because there is no long-running work to cancel.
+
+**Rejected:** a worker thread and cancellation flag for a milliseconds-scale
+computation; unbounded contributor/association lists.
+
+**Consequences.** The UI cannot hang on a second scan, and closing the dashboard
+has nothing to clean up beyond the cached startup report.
+
+## ADR-063 — Incomplete access is an explicit finding, not healthy silence
+
+**Context.** On the acceptance host, 157 of the retained process rows were
+inaccessible while physical use was 70.9 %. Reporting no finding implied a clean
+bill of health that the evidence did not support.
+
+**Decision.** At moderate or higher physical pressure, ten or more inaccessible
+rows produce an Info finding that attribution is incomplete and that the rows are
+absent from the sums, not zero. The tool does not elevate to reduce the gap.
+
+**Rejected:** treating access denial as zero usage; suppressing the finding below
+high pressure; elevating the collector.
+
+**Consequences.** The report may say Attention on a machine with no actionable
+pressure, but it no longer overstates coverage.

@@ -311,6 +311,34 @@ per-user sessions; restart and impact evidence from retained samples.
 
 ---
 
+### Phase 3B — Performance impact and memory-pressure analysis (implemented 2026-11-03; awaiting review)
+
+Read-only explanation of why memory and CPU are high, built entirely from the
+existing system sampler, five-second process snapshot and cached startup
+inventory. The report separates physical RAM, working sets, private commit,
+commit charge, cache and kernel memory; attributes contributors by stable
+identity; reuses the sustained-CPU and growth rules; and associates startup
+entries only by exact executable path with explicit non-causal language. No new
+collector, write path, elevation or automatic optimization.
+
+**Gate:**
+
+- Memory accounting never adds private commit or working sets into physical RAM;
+  commit-only pressure is distinguishable from physical pressure.
+- A stale or missing process sample, unavailable memory counters and inaccessible
+  rows are explicit, never presented as zero or healthy.
+- CPU is attributed only to observed process identities; elevated total CPU with
+  no sustained lead is labelled unattributed.
+- Startup matches require path and PID/creation-time identity, are labelled
+  Medium/Low confidence, and never claim launch causation.
+- Findings are deterministic, carry severity, confidence, evidence, window,
+  identity, uncertainty and a safe next step.
+- Resource budgets, lifecycle, tray and ten-minute closed-dashboard endurance
+  remain within the Phase 1/3A envelope.
+- No process termination, startup disabling, service/registry write, purge,
+  elevation or network telemetry is added.
+
+
 ## Phase 4 — Gaming and hardware health
 
 **Goal:** useful gaming diagnostics without becoming a tweaker.

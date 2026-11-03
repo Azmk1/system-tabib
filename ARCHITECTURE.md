@@ -1407,3 +1407,83 @@ Publisher identity is not inferred. No finding recommends disabling a service.
 **Read-only enforcement.** The module performs no registry, service, task,
 filesystem or process mutation. A unit test scans its own source for those APIs so
 a future edit fails the suite instead of silently widening the surface.
+
+## 20. Phase 3B — Performance impact analysis (read-only, 2026-11-03)
+
+Phase 3B is an analysis layer, not a collector. `doctor-core::performance::analyze`
+is a pure function of one process snapshot, one system dashboard snapshot, the
+existing process rules and optional cached startup evidence. The Tauri command
+`inspect_performance` reads those snapshots under their existing locks and returns
+the report; it starts no thread, opens no OS counter, writes no file and performs
+no network I/O.
+
+### Inputs and identity
+
+- `PerformanceInput.processes` is the full bounded collector pass.
+- `tracked_processes` is the dashboard shortlist with retained history. History is
+  merged by `ProcessKey {pid, started_at_ms}`, never by PID alone.
+- `system_history` is the existing one-second chart window, capped at 60
+  downsampled points for direction only.
+- `memory` is the existing `SystemMemoryBreakdown` from the process collector.
+- `process_report` is the existing deterministic process rule result.
+- `startup` is mapped from the last successful startup inventory; the full startup
+  report is cached only in memory and cleared when the dashboard closes.
+
+`StartupContext` contains only item metadata and matched `(pid, creation time)`
+keys. `performance_context` in `doctor-platform` does the mapping; the core does
+not depend on the platform crate.
+
+### Accounting
+
+The report keeps physical used/available, process working-set sums, private
+commit, commit charge/limit, system cache and kernel paged/nonpaged as separate
+observations. They are deliberately not additive. `workingSetNotCoveredBytes` is
+`used physical - readable working-set sum` only when positive; it is named as
+coverage, and the notes explain that shared pages are counted more than once and
+that cache/kernel/unreadable processes can account for the remainder.
+
+`PressureLevel` is the maximum of the physical-use band (70/85/92 %) and the
+commit-ratio band (75/90/95 %). A pressure finding is emitted only for high
+physical use; a high commit ratio gets a separate finding because commit charge is
+not resident memory. At moderate physical use with at least ten inaccessible rows,
+an Info coverage finding says attribution is incomplete rather than implying a
+clean bill of health.
+
+### CPU
+
+Total CPU comes from the existing system sample and history. Per-process CPU is
+the existing `GetProcessTimes` delta normalized to one logical core, with the
+machine share derived from the logical-core count. Sustained classification reuses
+the process-rule thresholds (one core, five points, 20 s, 80 % of points). The
+analysis counts sustained, repeated-high and transient processes separately. It
+does not sum per-process CPU into a system total, and it never assigns system CPU
+to a process that was not observed in the relevant interval. Elevated total CPU
+with no sustained lead becomes an explicit unattributed-low-confidence finding.
+
+### Contributors and startup
+
+The contributor list is the union of the top six private-commit and top six
+working-set readable rows, deduplicated and capped at 12. Each row carries its
+identity, both counters, CPU, share of the readable sums, at most one private
+trend, history depth and optional startup item.
+
+Startup associations require an exact executable-path match already established
+by the Startup Investigator and a fresh process sample. The core re-checks the
+`(pid, started_at_ms)` key. A match is medium confidence only when the sample is
+fresh and the entry has one match; stale or multiple matches are low confidence.
+A disabled entry is shown but cannot produce a resource-heavy finding. Wording is
+"associated" and "does not prove the entry launched it".
+
+### Findings and bounds
+
+Rules cover stale/missing telemetry, unavailable memory accounting, physical
+pressure, commit pressure, unsatisfied attribution, rising memory, incomplete
+coverage, startup-associated heavy processes and unattributed elevated CPU.
+Sustained CPU and private-growth findings are reused from `process_rules` rather
+than recomputed. A report contains at most 12 contributors, 20 startup
+associations, 12 process history points and 60 system history points. Findings are
+sorted by severity, rule id and title, then deduplicated.
+
+The analysis is synchronous and bounded by its inputs. There is no cancellation
+callback because there is no long-running operation; closing the dashboard clears
+the startup cache and the command has no background lifetime.

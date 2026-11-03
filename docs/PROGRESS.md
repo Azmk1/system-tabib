@@ -1,5 +1,126 @@
 # Progress
 
+## Phase 3B — Performance impact and memory-pressure analysis (2026-11-03)
+
+Phase 3B adds no collector and no write path. It turns the existing system
+history, five-second process snapshot and cached startup inventory into one
+deterministic explanation of memory pressure and CPU activity.
+
+### Architecture
+
+`doctor-core::performance` is a pure function. The shell takes one
+`investigation_snapshot()` and the current system dashboard, maps the cached
+startup report into compact path-match evidence, and calls `analyze` on demand.
+There is no new thread, timer, database table, network call or continuous scan.
+The startup inventory is still read only when the user asks for it; the
+performance command reuses the last successful report and clears it when the
+dashboard closes.
+
+The report contains memory accounting, CPU activity, bounded contributors,
+startup associations, deterministic findings, evidence sources, confidence and
+limitations. It is recomputed from scratch for each request, so the same snapshot
+always produces byte-identical JSON.
+
+### Memory accounting
+
+Four observations are kept separate: physical RAM used/available, process
+working-set sums, private commit, and system-wide commit/cache/kernel counters.
+The report never adds them into a physical-RAM total. `workingSetNotCoveredBytes`
+is labelled as coverage, not an "unattributed" partition, because shared pages
+appear in several working sets and cache/kernel memory is system-wide.
+
+Pressure levels use physical use and commit ratio independently: moderate at
+70 % / 75 %, high at 85 % / 90 %, critical at 92 % / 95 %. The explanation says
+which thresholds drove the combined label. A high commit ratio is reported
+separately when physical use is low, because commit charge is not residency.
+
+### CPU attribution
+
+The report reuses the existing one-second system history and the process rules'
+sustained-CPU classification. Process CPU remains normalized to one logical core;
+a per-machine share is derived from the logical-core count. It never sums process
+CPU into a system total, never recomputes a delta from a second collector, and
+never attributes activity between samples. Sustained, repeated and transient
+highs are counted separately; elevated total CPU without a sustained process lead
+is labelled unattributed rather than assigned to the largest process.
+
+### Startup correlation
+
+Only entries with an unambiguous absolute `.exe` path and an exact executable
+path match in the reused sample are associated. The core verifies the PID +
+creation-time identity again, so a recycled PID cannot inherit an association.
+Confidence is Medium for a fresh single match and Low for stale or multiple
+matches; path equality is never described as proof of launch. A disabled entry
+is displayed but cannot produce a resource-heavy startup finding. The report
+distinguishes "startup inventory not run" from "no match found".
+
+### Bounds
+
+Contributors are capped at 12 (top six private-commit plus top six working-set,
+deduplicated); startup associations at 20; system history at 60 downsampled
+points; process history remains the existing 12 points. A process sample older
+than 15 s is stale evidence. The analysis is synchronous and bounded by these
+inputs, so there is no cancel button and no hidden worker to leak.
+
+### Verified results
+
+| Gate | Result |
+|---|---|
+| Focused performance tests | 22 passed: physical vs private commit, commit-only pressure, overlapping counters, coverage, trends, stale/missing samples, identity reuse, missing access, CPU normalization, sustained vs transient, startup path/disabled/partial cases, determinism |
+| Full Rust workspace | 272 passed, 2 ignored (live startup and live performance probes, run separately); 0 failed |
+| Formatting / strict Clippy | clean (gate log) |
+| Frontend | typecheck clean; production build 334.53 kB JS / 40.91 kB CSS |
+| Canonical release | 5,650,432 B; SHA-256 `393b5ab3d505b9a013ca90174e33a831173b3c343685cdb38aede17f0d4c7ea4` |
+| Lifecycle ×2 | 20/20 cycles each. Run 1: startup 1,351 ms, first close 1,909 ms, quit 536 ms. Run 2: 612 / 409 / 551 ms. Both: sampling and process sampling continued closed; 0 WebView2 survivors; exit 0 |
+| Native tray | menu `Open Dashboard` / `Quit System Doctor`; reopen 70 ms, ready 543 ms, quit 218 ms, exit 0, 0 survivors |
+| Endurance (closed dashboard, 600 s) | 604.6 s with the dashboard closed: 620 ms launch to window; 0.158 % of one core (0.0131 % of all cores); 11.43 MB private p95 (11.49 MB max); 34.21 MB working-set p95; WebView2 released; reopen 688 ms; pass |
+| Harness self-test | 13/13 unsafe inputs refused; unrelated PowerShell and WebView2 processes survived |
+| Real-machine analysis | 22 focused tests passed; live probe: 71.4 % physical use, 176 readable + 160 inaccessible rows, 5 startup matches, 9 contributors, 1 Info coverage finding; deterministic on repeat |
+
+### Real-machine findings (acceptance host)
+
+At the probe snapshot: 12.13 GB of 16.99 GB physical RAM in use (71.4 %),
+4.86 GB available; commit 15.81 GB of 33.99 GB (46.5 %); readable private
+commit sum 9.52 GB; readable working-set sum 10.87 GB; largest readable working
+set 527 MB (ChatGPT); 176 readable processes and 160 inaccessible rows. One
+finding: memory attribution is incomplete (Info), because 160 rows could not be
+opened and cannot be counted as zero. No high/critical physical-pressure finding
+passed its threshold.
+
+Five startup entries matched running processes by exact executable path:
+Adobe Acrobat Synchronizer (disabled, 2 PIDs), GlobalProtect (enabled, 1),
+Microsoft Edge AutoLaunch (disabled, 19), RtkAudUService (enabled, 1) and
+SecurityHealth (enabled, 1). The disabled Edge entry is shown with disabled
+context and produced no startup-impact finding; its processes may have been
+started another way. The startup source was partial (TaskCache unavailable), so
+the report says partial rather than complete.
+
+### Task Manager comparison
+
+`Get-Process` returned 336 processes at the comparison moment; the report had 176 readable + 160 inaccessible rows, the same 336-row population. Top private bytes agree: Edge 626.6 MiB (report 626.6 MiB), ChatGPT 435.9 MiB (435.9 MiB), and three more Edge rows at 421.9 / 400.7 / 398.0 MiB (report 421.9 / 400.7 / 398.0 MiB). The report’s largest working set, ChatGPT at 502.8 MiB, matches `Get-Process.WorkingSet64` at 502.8 MiB. Sums differ because `Get-Process` still cannot read every protected process and working sets double-count shared pages: readable private sum 9,074 MiB vs 10,966 MiB across accessible rows, and readable working-set sum 10,367 MiB vs 13,799 MiB. Memory Compression (878.6 MiB) is system-managed, not a user process.
+
+### Remaining limitations
+
+- Working sets overlap; closing a process does not guarantee reclaiming its whole
+  working set, and the analysis makes no reclaim promise.
+- Commit charge can exceed physical RAM and is not a partition of it.
+- System history is downsampled and only describes direction, not byte-precise
+  accounting; process history is 12 points and resets at a gap.
+- Foreground/background is not classified and short-lived processes can be missed.
+- Startup correlation is path equality, not a launch record. Disabled/unknown
+  entries remain ambiguous. TaskCache is still partial evidence and no task
+  enumeration is attempted.
+- Processes protected from a standard user token are absent from readable sums.
+  The tool never elevates to fill the gap.
+
+### Proposed Phase 3C
+
+Verified publisher/signature and revocation evidence; bounded Task Scheduler
+enumeration with an explicit timeout and no forced helper termination; shortcut
+target resolution; service runtime/trigger state; and restart/impact evidence
+from retained samples. Startup management and automatic optimization remain out
+of scope.
+
 ## Phase 3A — Read-only startup and background-process investigator v1 (2026-11-02)
 
 Phase 3A adds no write path. It inventories the sign-in mechanisms Windows exposes

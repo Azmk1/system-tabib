@@ -7,6 +7,7 @@ import type {
   ExportedPlan,
   NotificationDashboard,
   PlanValidation,
+  PerformanceReport,
   PurgeDashboard,
   PurgePreview,
   QuarantineInventory,
@@ -230,4 +231,9 @@ export async function inspectStartup(): Promise<StartupReport> {
 }
 export async function cancelStartupInventory(): Promise<void> {
   if (isDesktopShell()) await invoke('cancel_startup_inventory');
+}
+
+export async function inspectPerformance(): Promise<PerformanceReport> {
+  if (!isDesktopShell()) throw new EngineUnavailableError('Desktop shell required.');
+  return invoke<PerformanceReport>('inspect_performance');
 }

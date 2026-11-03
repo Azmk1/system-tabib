@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use doctor_core::{ProcessCollection, ProcessDashboard, ProcessEntry};
 use serde::Serialize;
 
+use doctor_core::performance::{StartupContext, StartupMatch, StartupSourceLine};
+
 const MAX_ITEMS: usize = 2048;
 const MAX_SECONDS: u64 = 10;
 /// Three process-sampler intervals. Older snapshots are labelled stale.
@@ -74,6 +76,59 @@ pub struct StartupReport {
     pub limitations: Vec<String>,
     pub sources: Vec<SourceStatus>,
     pub partial: bool,
+}
+
+/// Compact mapping of this report for the performance analysis. The core crate
+/// cannot depend on the platform crate, so the shell passes this shape instead
+/// of serializing the full inventory. Only entries the platform already matched
+/// by exact executable path are included.
+pub fn performance_context(report: &StartupReport) -> StartupContext {
+    let mut matches = Vec::new();
+    for item in &report.items {
+        if !item.running_known {
+            continue;
+        }
+        for pid in &item.running_pids {
+            let Some(row) = report
+                .processes
+                .iter()
+                .find(|row| row.process.pid == *pid && row.process.started_at_ms != 0)
+            else {
+                continue;
+            };
+            matches.push(StartupMatch {
+                name: item.name.clone(),
+                source: item.source.clone(),
+                mechanism: item.mechanism.clone(),
+                command: item.command.clone(),
+                enabled: item.enabled,
+                process_pid: row.process.pid,
+                process_started_at_ms: row.process.started_at_ms,
+                match_basis: "exact executable path in the reused process sample".into(),
+            });
+        }
+    }
+    StartupContext {
+        captured_at_ms: report.captured_at_ms,
+        sample_age_ms: report.sample_age_ms,
+        partial: report.partial,
+        item_count: report.items.len(),
+        enabled_count: report
+            .items
+            .iter()
+            .filter(|item| item.enabled == Some(true))
+            .count(),
+        sources: report
+            .sources
+            .iter()
+            .map(|source| StartupSourceLine {
+                name: source.name.clone(),
+                status: source.status.clone(),
+                items: source.items,
+            })
+            .collect(),
+        matches,
+    }
 }
 
 pub(crate) struct Budget<'a> {

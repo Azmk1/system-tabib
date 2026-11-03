@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cleanup::{CleanupService, PurgeSelection};
 use doctor_core::cleanup::{CleanupDashboard, CleanupPreview, QuarantineInventory};
+use doctor_core::performance::{PerformanceInput, analyze as analyze_performance};
 use doctor_core::purge::{PurgeDashboard, PurgePreview};
 use doctor_core::storage::{ScanResult, ScanState, StorageStatus};
 use doctor_core::storage_plan::{
@@ -35,11 +36,12 @@ use doctor_core::storage_plan::{
 use doctor_core::{Confidence, Evidence, Finding, Severity};
 use doctor_core::{
     DashboardState, DiagnosticReport, MonitorConfig, MonitorHandle, NotificationDashboard,
-    ProcessDashboard, ProcessMonitorConfig, ProcessMonitorHandle, ReportObserver, SampleObserver,
+    PerformanceReport, ProcessDashboard, ProcessMonitorConfig, ProcessMonitorHandle,
+    ReportObserver, SampleObserver,
 };
 use doctor_platform::{
-    PlatformProcessCollector, StartupReport, StorageScanHandle, SysCollector, revalidate_candidate,
-    startup_inventory,
+    PlatformProcessCollector, StartupReport, StorageScanHandle, SysCollector, performance_context,
+    revalidate_candidate, startup_inventory,
 };
 use doctor_store::{StoreConfig, StoreHandle, StoreState, StoreStatus, default_db_path, start};
 use notifications::{NotificationService, default_state_path};
@@ -89,6 +91,7 @@ struct AppState {
     notifications: Mutex<Option<Arc<NotificationService>>>,
     storage: Mutex<Option<StorageScanHandle>>,
     startup_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    startup_report: Mutex<Option<StartupReport>>,
 }
 
 impl AppState {
@@ -255,7 +258,83 @@ async fn inspect_startup(state: State<'_, AppState>) -> Result<StartupReport, St
     {
         *active = None;
     }
-    result.map_err(|e| format!("startup inventory worker failed: {e}"))
+    let report = result.map_err(|e| format!("startup inventory worker failed: {e}"))?;
+    *state
+        .startup_report
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
+    Ok(report)
+}
+
+/// On-demand performance analysis from the existing snapshots. This starts no
+/// collector and reads no OS data itself: it correlates the current process
+/// sample, the existing system history, and the cached startup inventory.
+#[tauri::command]
+fn inspect_performance(state: State<'_, AppState>) -> Result<PerformanceReport, String> {
+    let (collection, process_dashboard) = {
+        let slot = state.lock_processes();
+        let monitor = slot
+            .handle
+            .as_ref()
+            .ok_or("process monitor is unavailable")?;
+        monitor.investigation_snapshot()
+    };
+    let (cpu, system_history, core_count) = {
+        let slot = state.lock();
+        match &slot.handle {
+            Some(handle) => {
+                let dashboard = handle.dashboard();
+                (
+                    dashboard.latest.as_ref().map(|sample| sample.cpu.clone()),
+                    dashboard.history,
+                    dashboard.platform.core_count.max(1) as u32,
+                )
+            }
+            None => (
+                None,
+                Vec::new(),
+                std::thread::available_parallelism().map_or(1, |value| value.get() as u32),
+            ),
+        }
+    };
+    let sampled_at_ms = collection
+        .as_ref()
+        .map_or(process_dashboard.sampled_at_ms, |collection| {
+            collection.captured_at_ms
+        });
+    let (processes, memory, denied) = match collection {
+        Some(collection) => (
+            collection.processes,
+            collection.memory,
+            collection.denied_count,
+        ),
+        None => (
+            process_dashboard.processes.clone(),
+            process_dashboard.memory.clone(),
+            process_dashboard.denied_count,
+        ),
+    };
+    let startup = state
+        .startup_report
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map(performance_context);
+
+    Ok(analyze_performance(PerformanceInput {
+        captured_at_ms: now_ms(),
+        logical_cores: core_count,
+        cpu,
+        memory,
+        system_history,
+        processes,
+        tracked_processes: process_dashboard.processes,
+        process_report: process_dashboard.report,
+        process_interval_ms: process_dashboard.interval_ms,
+        process_sampled_at_ms: sampled_at_ms,
+        process_denied_count: denied,
+        startup,
+    }))
 }
 
 #[tauri::command]
@@ -832,11 +911,13 @@ pub fn run() {
             notifications: Mutex::new(None),
             storage: Mutex::new(None),
             startup_cancel: Mutex::new(None),
+            startup_report: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard_state,
             inspect_startup,
             cancel_startup_inventory,
+            inspect_performance,
             set_sampling_interval,
             set_notifications_enabled,
             snooze_notifications,
@@ -993,6 +1074,12 @@ pub fn run() {
                 // only consumer is about to disappear.
                 api.prevent_close();
                 if let Some(state) = window.try_state::<AppState>() { cancel_startup_inventory(state); }
+                if let Some(state) = window.try_state::<AppState>() {
+                    *state
+                        .startup_report
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = None;
+                }
                 if let Some(state) = window.try_state::<AppState>()
                     && let Some(handle) = state.lock_storage().as_ref()
                 {

@@ -513,3 +513,28 @@ constrained accordingly:
 - Acceptance harnesses do not terminate processes. Lifecycle shutdown is a
   graceful window-close request; if it fails, the failure is recorded and the
   process is left untouched. Fixtures live only in the authorized root.
+
+## 15. Performance analysis (Phase 3B)
+
+Performance-impact analysis is read-only and bounded:
+
+- It adds no collector, service, thread, timer or database table. It reuses the
+  existing five-second process snapshot and one-second system history.
+- It never terminates, suspends, prioritizes or changes a process; never disables
+  startup entries; never changes a service or registry value; and never elevates.
+- It performs no network request, upload, automatic optimization or cleanup.
+- Working sets, private commit, cache, kernel memory and commit charge are shown
+  as overlapping observations. The UI never presents their sum as physical RAM.
+- It does not promise that closing an application will reclaim its whole working
+  set, and it does not recommend closing a process it cannot identify.
+- Startup association is executable-path equality plus PID/creation-time identity
+  in one sample. It is not a launch record and cannot justify a causal claim.
+  A disabled entry cannot produce a startup-impact finding.
+- A process sample older than 15 s is stale; inaccessible rows are unavailable,
+  never zero. At moderate pressure, ten or more inaccessible rows produce an
+  explicit incomplete-attribution finding rather than silence.
+- The on-demand analysis is synchronous and bounded by capped inputs. It has no
+  background lifetime and nothing to cancel; the startup inventory it may reuse
+  remains separately cancellable.
+- All findings name the observation window and limitations. No finding labels a
+  process malicious, unnecessary or safe to disable.

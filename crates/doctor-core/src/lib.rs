@@ -23,6 +23,7 @@ pub mod fixtures;
 pub mod history;
 pub mod metrics;
 pub mod notifications;
+pub mod performance;
 pub mod process_rules;
 pub mod processes;
 pub mod purge;
@@ -43,6 +44,11 @@ pub use notifications::{
     NotificationDelivery, NotificationPermission, NotificationPersisted, NotificationPolicy,
     NotificationReason, NotificationRequest, NotificationRuntimeStats, NotificationSettings,
     NotificationState, RULE_COOLDOWN_MS,
+};
+pub use performance::{
+    CpuImpact, MemoryPressure, PerformanceInput, PerformanceReport, PressureLevel,
+    ProcessContribution, StartupAssociation, StartupContext, StartupImpact, StartupMatch,
+    StartupSourceLine,
 };
 pub use processes::{
     MAX_COLLECTED_PROCESSES, PROCESS_HISTORY_POINTS, PROCESS_INTERVAL_MS, ProcessAccess,
