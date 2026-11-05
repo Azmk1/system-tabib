@@ -538,3 +538,28 @@ Performance-impact analysis is read-only and bounded:
   remains separately cancellable.
 - All findings name the observation window and limitations. No finding labels a
   process malicious, unnecessary or safe to disable.
+
+## 16. Slowdown investigation sessions (Phase 3C)
+
+Investigation is observation only. It cannot terminate, suspend, prioritize or
+modify a process; disable a startup entry; change a service or registry value;
+delete data; elevate; or contact a network endpoint. The only write is one
+bounded summary document to the existing local SQLite database.
+
+- Collection reuses the existing system and process samplers. There is no second
+  continuous collector and no high-frequency mode added for charts.
+- Closing the dashboard does not silently end a session. Quitting records it as
+  interrupted; restart never claims the sampling window continued.
+- The active window is capped at 512 observations and 24 process rows per
+  observation; the baseline is capped at 120 s and the slowdown at 300 s. A second
+  active session is refused.
+- Identity is PID plus process creation time. Processes that appear or disappear
+  are reported as observations, never as exits, failures or causes.
+- Missing disk and paging signals are named as missing. The engine never fills a
+  gap with zero, a synthetic sample or an inferred cause.
+- Findings use observational language, carry confidence and limitations, and may
+  not claim that a process caused lag or is safe to terminate.
+- Session summaries are capped at 12, retained 30 days and stored only as bounded
+  metadata. Raw process histories are not persisted. A corrupt summary is skipped.
+- The acceptance workload is bounded and owned by the harness. The harness never
+  terminates unrelated processes and does not destabilize the machine.

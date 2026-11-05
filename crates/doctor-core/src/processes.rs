@@ -251,6 +251,11 @@ pub trait ProcessCollector: Send + 'static {
     fn collect(&mut self) -> ProcessCollection;
 }
 
+/// Optional observer for an on-demand investigation. It is called on the
+/// process-sampler thread after one collection and must only enqueue or copy;
+/// it must never perform I/O or block the sampler.
+pub type ProcessObserver = Arc<dyn Fn(&ProcessCollection) + Send + Sync>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessMonitorConfig {
     pub interval_ms: u64,
@@ -347,7 +352,15 @@ pub struct ProcessMonitorHandle {
 impl ProcessMonitorHandle {
     pub fn start<C: ProcessCollector>(
         config: ProcessMonitorConfig,
+        collector: C,
+    ) -> Result<Self, String> {
+        Self::start_observed(config, collector, None)
+    }
+
+    pub fn start_observed<C: ProcessCollector>(
+        config: ProcessMonitorConfig,
         mut collector: C,
+        observer: Option<ProcessObserver>,
     ) -> Result<Self, String> {
         let config = config.sanitized();
         let shared = Arc::new(RwLock::new(ProcessShared {
@@ -381,6 +394,9 @@ impl ProcessMonitorHandle {
                     let started = Instant::now();
                     let collection = collector.collect();
                     let micros = started.elapsed().as_micros() as u64;
+                    if let Some(observer) = observer.as_ref() {
+                        observer(&collection);
+                    }
                     let gap = match last_captured {
                         None => 0,
                         Some(last) if collection.captured_at_ms > last => {

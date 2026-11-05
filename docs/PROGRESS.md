@@ -1,5 +1,123 @@
 # Progress
 
+## Phase 3C — Slowdown investigation sessions (2026-11-03)
+
+Phase 3C turns the existing samplers into a user-controlled before/after
+investigation. It adds no collector, sampler thread, timer or network path. The
+shell observes the existing one-second system samples and five-second process
+passes only while a session is active, keeps a bounded in-memory window, and
+persists one small summary document per session.
+
+### Workflow and state machine
+
+The user starts a session, records a baseline, marks the slowdown moment, keeps
+observing, and ends. The states are `recording_baseline`, `recording_slowdown`,
+`completed`, `insufficient`, `interrupted`, and `expired`.
+
+- Baseline: minimum 20 s, marked by the user, maximum 120 s. A session not marked
+  by the maximum expires and is saved without a comparison.
+- Slowdown: minimum 20 s, maximum 300 s, then automatic completion.
+- Active observations: hard cap 512; process rows per observation: 24, a union of
+  the top CPU, private-commit and working-set rows.
+- Closing the dashboard does **not** end a session. The tray process keeps the
+  samplers and the active window. Quitting saves an interrupted session. A
+  restart preserves the stored state and converts an active document to
+  `interrupted` rather than pretending it continued while the process was gone.
+
+### Comparison method
+
+Each active observation combines the latest system sample (total CPU, physical
+memory) with one process pass (commit, private/working sums, process identity
+rows). If the system sample is older than 15 s it is not borrowed; missing
+counters stay null. A process identity is `(pid, started_at_ms)`; PID alone is
+never used, so reuse creates an appeared/disappeared pair.
+
+The comparison reports average/peak available RAM, physical use, commit charge,
+commit ratio, total CPU, private-commit sum and working-set sum for both windows.
+Process deltas report first/last private and working values, CPU averages and
+change, and whether the process had a sustained CPU pattern. A process that
+appears in the slowdown has no invented baseline: its baseline is null and its
+change is marked as an appearance, not a zero measurement. Working-set and
+private-commit sums remain overlapping observations, never a RAM partition.
+
+CPU remains one-core normalized where the sampler provides it; machine share is
+derived from the logical-core count. Elevation of total CPU without a retained
+process lead is explicitly `unattributed`. The engine does not sum process CPU
+into the total and does not turn a correlation into a cause.
+
+### Findings and missing signals
+
+Findings carry severity, confidence, both window references, supporting metrics,
+process identities, limitations, and a safe next step. Current rules cover:
+memory pressure increasing, process growth, total CPU without an observed leader,
+process churn, insufficient evidence, and no thresholded change. Every finding
+says a change is a correlation. No finding recommends termination, startup
+disabling, service changes or optimization.
+
+Disk activity and hard-fault/paging counters are **not collected**. They are
+listed as missing signals; Phase 3C does not invent them. Process samples are
+five-second observations; window gaps split the evidence and are shown.
+
+### Persistence and retention
+
+SQLite schema v3 adds `investigation_session(id, started_at_ms, updated_at_ms,
+doc_json)`. Only the bounded summary document is stored, at start, mark, end and
+interruption; raw session observations stay in memory. The existing
+`doctor-store` writer owns the only connection and gives session transitions
+priority over telemetry batches. WAL and the 64 MiB page ceiling remain in force.
+
+Saved summaries are capped at 12 and retained for 30 days; the writer prunes on
+session writes and startup. Corrupt or future-format metadata is skipped and
+counted, never allowed to abort startup. A failed queue write leaves the live
+session usable in memory and reports that it could not be queued.
+
+### Verification
+
+| Gate | Result |
+|---|---|
+| Focused session tests | 16 passed: core state/evidence rules, store round-trip/retention/corrupt metadata, shell sample assembly and saved-order bounds |
+| Full Rust workspace | 288 passed, 2 ignored live probes, 0 failed |
+| Formatting / strict Clippy | clean |
+| Frontend | typecheck clean; production build 351.70 kB JS / 42.50 kB CSS (gzip 98.82 / 7.74 kB) |
+| Canonical release | 5,826,048 B; SHA-256 `0f72fd635854c19e8612b39f8620debc5f47b2b659a6950ff70831482bd1165f`; shutdown trace absent |
+| Lifecycle ×2 | 20/20 cycles each. Run 1: startup 638 ms, first close 450 ms, close p95 640 ms, quit 599 ms. Run 2: 889 / 399 / 608 / 549 ms. Both: sampling and process sampling continued closed; 0 WebView2 survivors; exit 0 |
+| Native tray (callback-opened menu, 5 trials) | 5/5: activation verified by menu dismissal, Quit 282–1,105 ms, exit 0, 0 WebView2 survivors, no trial left the host running. The earlier 15 s failure was an unverified synthetic click in the harness, not a shutdown defect (ADR-069) |
+| Persistence (isolated data) | 4/4: an active session survived dashboard close/reopen with the same id and an advanced clock; graceful Quit persisted `interrupted` with the documented reason and no comparison claim; a completed session reloaded with 11 process deltas and 2 findings; a corrupt summary was counted, skipped and noted while valid history stayed readable; 23 stored rows were pruned to the 12-summary bound |
+| Endurance (closed dashboard, 600 s) | 604.9 s uninterrupted (no interruptions); startup 878 ms; tree CPU 0.31 % of one core, memory p95 11.6 MB, 0 WebView2 processes for the whole window; budget overall true (CPU ≤ 1 %, memory ≤ 100 MB, WebView released); DB main −1,486,848 B and WAL +613,880 B (main+WAL −872,968 B); 610 rows stored, 0 dropped, peak pending 15/64; flush average 387 µs, peak 13,649 µs; 620 notification evaluations, 0 submitted, 0 failed |
+| Harness self-test | 17 checks, 0 failures; unsafe inputs refused, unrelated processes survived, and tray evidence rejects an unverified Quit |
+| Controlled real-machine session | completed: 22.0 s baseline (4 samples) and 27.0 s slowdown (6 samples); available RAM -33,202,859 B; commit 222,348,970 B; total CPU 18.20 pp; 0 appeared / 0 disappeared identities; PowerShell workload 264,421,376 B private and 76,288,000 B working set, 96.00 pp/core; UI rendered the comparison and 2 findings; quit exit 0 |
+
+### Real-machine session reading
+
+The controlled PowerShell workload was started **after** the user mark. It was
+the top process change: roughly 253 MiB private, 73 MiB working set and 99 % of
+one core. The report identified it as an appeared process and did not claim it
+caused the slowdown. Physical memory changed by only about 13 MiB and physical
+pressure did not rise; commit rose about 216 MiB. That is the expected limitation
+of a bounded 192 MiB allocation against a 16 GiB machine, and it demonstrates why
+the comparison separates available RAM, commit and per-process change.
+
+### Remaining limits
+
+- No disk-activity or hard-fault/paging counters; the report says this instead of
+  inferring those signals.
+- Five-second process cadence can miss a short-lived spike; only the top 24
+  process rows per observation are retained.
+- A session is observational. It cannot establish that a process, startup entry
+  or service caused the slowdown.
+- An application restart preserves the summary but cannot continue the sampling
+  window; the session is marked interrupted.
+- Session summaries share the 64 MiB database ceiling and are capped at 12; a
+  storage failure is surfaced and does not silently rewrite old summaries.
+
+### Proposed Phase 3D
+
+Add disk/paging counters only with a measured, bounded source and clear sampling
+semantics; add verified publisher/signature evidence and bounded Task Scheduler
+enumeration; then consider a reviewed, reversible startup-management action. The
+next milestone must keep the observation/action boundary and the non-causal
+language.
+
 ## Phase 3B — Performance impact and memory-pressure analysis (2026-11-03)
 
 Phase 3B adds no collector and no write path. It turns the existing system
@@ -2299,9 +2417,13 @@ partial and manual checks; implementation alone is not evidence that they passed
   implemented with conservative recovery, subject to the stated limits.
 - There is no audit table yet because there are no interventions. When one is
   added it must not share metric retention.
-- Native tray Open and Quit passed 5/5 (one physical overflow right-click); the
-  tray host window and both menu items were asserted. Sleep/resume and Windows
-  logoff remain manual acceptance items; physical tray Quit is no longer one.
+- Native tray Open and Quit passed 5/5 through a callback-opened menu, with the
+  activation verified by the menu dismissing before the exit was accepted; the
+  tray host window and both menu items were asserted. The synthetic pointer click
+  is not reliable against a menu opened by a posted callback, so the harness
+  reports an unverified activation as a failure instead of a click. Sleep/resume
+  and Windows logoff remain manual acceptance items; physical tray Quit is no
+  longer one.
 - The WAL was observed at 4.15 MB during the 24 h fill; its steady-state bound
   depends on SQLite's auto-checkpoint and was not measured over a wall-clock day.
   SHM is a fixed 32,768 B transient file and is reported separately from the

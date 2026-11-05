@@ -46,7 +46,7 @@ fn migration_and_restart_preserve_rows_and_sequence() {
 
     {
         let (mut store, open) = Store::open(&path, config()).expect("open");
-        assert_eq!(open.schema_version, 2);
+        assert_eq!(open.schema_version, 3);
         assert_eq!(open.next_seq, 1);
         let report = store
             .insert_batch(&[
@@ -61,7 +61,7 @@ fn migration_and_restart_preserve_rows_and_sequence() {
     }
 
     let (store, open) = Store::open(&path, config()).expect("reopen");
-    assert_eq!(open.schema_version, 2);
+    assert_eq!(open.schema_version, 3);
     assert_eq!(open.next_seq, 4, "restart must continue the sequence");
     let stats = store.stats().expect("stats");
     assert_eq!(stats.rows, 3);
@@ -110,7 +110,7 @@ fn migration_from_v1_preserves_json_history() {
     }
 
     let (store, open) = Store::open(&path, config()).expect("migrate");
-    assert_eq!(open.schema_version, 2);
+    assert_eq!(open.schema_version, 3);
     assert_eq!(store.stats().expect("stats").rows, 1);
     let recent = store.recent_samples(1).expect("recent");
     assert_eq!(recent[0], original);
@@ -280,7 +280,7 @@ fn newer_schema_is_refused_without_touching_the_file() {
         error,
         StoreError::NewerSchema {
             found: 99,
-            supported: 2
+            supported: 3
         }
     ));
     assert!(path.exists());
@@ -528,4 +528,52 @@ fn storage_cap_is_visible_in_sqlite_page_limit() {
     let limit = store.max_page_count().expect("limit");
     let page = store.page_size().expect("page size");
     assert!(limit * page <= 64 * 1024 + page);
+}
+
+#[test]
+fn session_summaries_round_trip_and_corrupt_rows_are_skipped() {
+    use doctor_core::investigation::InvestigationSession;
+
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("sessions.db");
+    let (mut store, _) = Store::open(&path, config()).expect("store");
+    let first = InvestigationSession::unmarked("first".into(), 1_000);
+    let second = InvestigationSession::unmarked("second".into(), 2_000);
+    store.upsert_session(&first).expect("first");
+    store.upsert_session(&second).expect("second");
+    let loaded = store.load_sessions().expect("load");
+    assert_eq!(loaded.corrupt, 0);
+    assert_eq!(loaded.sessions.len(), 2);
+    assert_eq!(loaded.sessions[0].id, "second");
+
+    let connection = Connection::open(&path).expect("raw open");
+    connection
+        .execute(
+            "INSERT INTO investigation_session (id, started_at_ms, updated_at_ms, doc_json)
+             VALUES ('broken', 1, 1, '{not-json')",
+            [],
+        )
+        .expect("corrupt row");
+    drop(connection);
+    let loaded = store.load_sessions().expect("load with corrupt");
+    assert_eq!(loaded.corrupt, 1);
+    assert_eq!(loaded.sessions.len(), 2);
+}
+
+#[test]
+fn session_retention_keeps_the_bounded_newest_set() {
+    use doctor_core::investigation::{InvestigationSession, MAX_SAVED_SESSIONS};
+
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("sessions-retention.db");
+    let (mut store, _) = Store::open(&path, config()).expect("store");
+    for index in 0..(MAX_SAVED_SESSIONS + 4) {
+        let mut session =
+            InvestigationSession::unmarked(format!("s-{index}"), 10_000 + index as u64);
+        session.updated_at_ms = now_ms();
+        store.upsert_session(&session).expect("session");
+    }
+    store.prune_sessions(now_ms()).expect("prune");
+    let loaded = store.load_sessions().expect("load");
+    assert_eq!(loaded.sessions.len(), MAX_SAVED_SESSIONS);
 }

@@ -5,18 +5,18 @@ const GIB = MIB * 1024;
 export type Tone = 'ok' | 'warn' | 'crit';
 
 // Defensive: a missing or non-numeric field renders as a dash, never "NaN".
-const isNumber = (value: number): boolean => typeof value === 'number' && Number.isFinite(value);
+const isNumber = (value: number | null): boolean => typeof value === 'number' && Number.isFinite(value);
 
-export function formatBytes(bytes: number): string {
-  if (!isNumber(bytes)) return '—';
+export function formatBytes(bytes: number | null): string {
+  if (bytes === null || !isNumber(bytes)) return '—';
   if (bytes <= 0) return '0 B';
   if (bytes >= GIB) return `${(bytes / GIB).toFixed(1)} GiB`;
   if (bytes >= MIB) return `${(bytes / MIB).toFixed(0)} MiB`;
   return `${Math.max(1, Math.round(bytes / KIB))} KiB`;
 }
 
-export function formatPct(value: number, digits = 0): string {
-  return isNumber(value) ? `${value.toFixed(digits)}%` : '—';
+export function formatPct(value: number | null, digits = 0): string {
+  return value === null || !isNumber(value) ? '—' : `${value.toFixed(digits)}%`;
 }
 
 export function formatDuration(ms: number): string {

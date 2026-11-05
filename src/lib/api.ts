@@ -5,6 +5,7 @@ import type {
   CleanupPreview,
   DashboardState,
   ExportedPlan,
+  InvestigationDashboard,
   NotificationDashboard,
   PlanValidation,
   PerformanceReport,
@@ -236,4 +237,25 @@ export async function cancelStartupInventory(): Promise<void> {
 export async function inspectPerformance(): Promise<PerformanceReport> {
   if (!isDesktopShell()) throw new EngineUnavailableError('Desktop shell required.');
   return invoke<PerformanceReport>('inspect_performance');
+}
+
+
+export async function startInvestigation(): Promise<InvestigationDashboard> {
+  if (!isDesktopShell()) throw new EngineUnavailableError('Desktop shell required.');
+  return invoke<InvestigationDashboard>('start_investigation');
+}
+
+export async function markSlowdown(): Promise<InvestigationDashboard> {
+  if (!isDesktopShell()) throw new EngineUnavailableError('Desktop shell required.');
+  return invoke<InvestigationDashboard>('mark_slowdown');
+}
+
+export async function endInvestigation(): Promise<InvestigationDashboard> {
+  if (!isDesktopShell()) throw new EngineUnavailableError('Desktop shell required.');
+  return invoke<InvestigationDashboard>('end_investigation');
+}
+
+export async function cancelInvestigation(): Promise<InvestigationDashboard> {
+  if (!isDesktopShell()) throw new EngineUnavailableError('Desktop shell required.');
+  return invoke<InvestigationDashboard>('cancel_investigation');
 }

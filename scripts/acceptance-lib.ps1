@@ -245,6 +245,7 @@ function Start-OwnedApp {
     if ($StderrPath) { $arguments.RedirectStandardError = $StderrPath }
     if ($StdoutPath) { $arguments.RedirectStandardOutput = $StdoutPath }
     $process = Start-Process @arguments
+    $null = $process.Handle
     Register-OwnedProcess -Process $process -Role 'app' | Out-Null
     return $process
 }

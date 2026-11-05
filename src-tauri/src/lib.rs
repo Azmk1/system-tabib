@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cleanup::{CleanupService, PurgeSelection};
 use doctor_core::cleanup::{CleanupDashboard, CleanupPreview, QuarantineInventory};
+use doctor_core::investigation::InvestigationDashboard;
 use doctor_core::performance::{PerformanceInput, analyze as analyze_performance};
 use doctor_core::purge::{PurgeDashboard, PurgePreview};
 use doctor_core::storage::{ScanResult, ScanState, StorageStatus};
@@ -37,7 +38,7 @@ use doctor_core::{Confidence, Evidence, Finding, Severity};
 use doctor_core::{
     DashboardState, DiagnosticReport, MonitorConfig, MonitorHandle, NotificationDashboard,
     PerformanceReport, ProcessDashboard, ProcessMonitorConfig, ProcessMonitorHandle,
-    ReportObserver, SampleObserver,
+    ProcessObserver, ReportObserver, SampleObserver,
 };
 use doctor_platform::{
     PlatformProcessCollector, StartupReport, StorageScanHandle, SysCollector, performance_context,
@@ -53,7 +54,10 @@ use tauri::{
 };
 
 mod cleanup;
+mod investigation;
 mod notifications;
+
+use investigation::InvestigationService;
 
 /// Either a running monitor or the reason it could not start.
 struct MonitorSlot {
@@ -141,10 +145,14 @@ struct DashboardPayload {
     store: StoreStatus,
     processes: ProcessDashboard,
     notifications: NotificationDashboard,
+    investigation: InvestigationDashboard,
 }
 
 #[tauri::command]
-fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, String> {
+fn get_dashboard_state(
+    state: State<'_, AppState>,
+    investigation: State<'_, Arc<InvestigationService>>,
+) -> Result<DashboardPayload, String> {
     let dashboard = {
         let slot = state.lock();
         match &slot.handle {
@@ -219,6 +227,7 @@ fn get_dashboard_state(state: State<'_, AppState>) -> Result<DashboardPayload, S
         store,
         processes,
         notifications,
+        investigation: investigation.dashboard(),
     })
 }
 
@@ -335,6 +344,34 @@ fn inspect_performance(state: State<'_, AppState>) -> Result<PerformanceReport, 
         process_denied_count: denied,
         startup,
     }))
+}
+
+#[tauri::command]
+fn start_investigation(
+    service: State<'_, Arc<InvestigationService>>,
+) -> Result<InvestigationDashboard, String> {
+    service.start()
+}
+
+#[tauri::command]
+fn mark_slowdown(
+    service: State<'_, Arc<InvestigationService>>,
+) -> Result<InvestigationDashboard, String> {
+    service.mark_slowdown()
+}
+
+#[tauri::command]
+fn end_investigation(
+    service: State<'_, Arc<InvestigationService>>,
+) -> Result<InvestigationDashboard, String> {
+    service.end()
+}
+
+#[tauri::command]
+fn cancel_investigation(
+    service: State<'_, Arc<InvestigationService>>,
+) -> Result<InvestigationDashboard, String> {
+    service.cancel()
 }
 
 #[tauri::command]
@@ -918,6 +955,10 @@ pub fn run() {
             inspect_startup,
             cancel_startup_inventory,
             inspect_performance,
+            start_investigation,
+            mark_slowdown,
+            end_investigation,
+            cancel_investigation,
             set_sampling_interval,
             set_notifications_enabled,
             snooze_notifications,
@@ -963,8 +1004,15 @@ pub fn run() {
             let starting_seq = opened
                 .as_ref()
                 .map_or(0, |open| open.next_seq.saturating_sub(1));
+            let investigation = Arc::new(InvestigationService::new(
+                store.sender(),
+                std::thread::available_parallelism().map_or(1, |value| value.get() as u32),
+            ));
+            app.manage(Arc::clone(&investigation));
             let sender = store.sender();
+            let system_session = Arc::clone(&investigation);
             let observer: SampleObserver = Arc::new(move |sample, interval_ms| {
+                system_session.observe_system(&sample);
                 sender.enqueue(sample, interval_ms);
             });
             let notification_probe = cfg!(debug_assertions)
@@ -1013,12 +1061,17 @@ pub fn run() {
                 report_observer,
             );
             mark_startup(&startup_trace, "system_monitor_ready", startup_start);
-            let process_started = ProcessMonitorHandle::start(
+            let process_session = Arc::clone(&investigation);
+            let process_observer: ProcessObserver = Arc::new(move |collection| {
+                process_session.observe_processes(collection);
+            });
+            let process_started = ProcessMonitorHandle::start_observed(
                 ProcessMonitorConfig {
                     logical_cores: core_count as u32,
                     ..ProcessMonitorConfig::default()
                 },
                 PlatformProcessCollector::new(core_count),
+                Some(process_observer),
             );
             mark_startup(&startup_trace, "process_monitor_ready", startup_start);
             {
@@ -1111,6 +1164,9 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            if let Some(service) = app_handle.try_state::<Arc<InvestigationService>>() {
+                service.shutdown();
+            }
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Stop the producer before the consumer, then flush and close
                 // the store. This is the shutdown order in ARCHITECTURE §2.2.

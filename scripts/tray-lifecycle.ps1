@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'spike-lib.ps1')
 
 . (Join-Path $PSScriptRoot 'acceptance-lib.ps1')
+. (Join-Path $PSScriptRoot 'tray-evidence.ps1')
 
 $run = New-AcceptanceRun -Name 'tray'
 Add-Type -AssemblyName UIAutomationClient
@@ -37,10 +38,28 @@ public static class NativeTrayMenu {
     [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER id, out RECT rect);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr hMenu);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuString(IntPtr hMenu, uint item, StringBuilder text, int max, uint flags);
     [DllImport("user32.dll")] public static extern uint GetMenuItemID(IntPtr hMenu, int pos);
     [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr hWnd, IntPtr hMenu, uint item, out RECT rect);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hWnd, ref POINT pt);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    public static int WindowProcessId(IntPtr hWnd) {
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        return (int)pid;
+    }
+    public static bool DispatchMenuClick(IntPtr menuWindow, int screenX, int screenY) {
+        var point = new POINT { X = screenX, Y = screenY };
+        if (!ScreenToClient(menuWindow, ref point)) { return false; }
+        var lParam = new IntPtr((point.Y << 16) | (point.X & 0xFFFF));
+        SendMessage(menuWindow, 0x0201, new IntPtr(0x0001), lParam);
+        SendMessage(menuWindow, 0x0202, IntPtr.Zero, lParam);
+        return true;
+    }
     public static void RightClick(int x, int y) {
         SetCursorPos(x, y);
         mouse_event(0x0008, 0, 0, 0, UIntPtr.Zero);
@@ -220,6 +239,7 @@ function Open-TrayMenuViaCallback {
 function Open-TrayMenuOnce {
     param([int]$AppId)
     $script:trayStage = 'flyout'
+    if ($env:SYSTEM_DOCTOR_FORCE_CALLBACK -eq '1') { return Open-TrayMenuViaCallback -AppId $AppId }
     $flyout = Show-Overflow
     if ($null -eq $flyout) { return Open-TrayMenuViaCallback -AppId $AppId }
     Start-Sleep -Milliseconds 500
@@ -291,8 +311,47 @@ function Get-TrayMenuItems {
     return $items
 }
 
+function Test-TrayMenuDismissed {
+    param([IntPtr]$Window)
+    if ($Window -eq [IntPtr]::Zero) { return $true }
+    return (-not [NativeTrayMenu]::IsWindowVisible($Window))
+}
+
+function Wait-TrayMenuDismissed {
+    param([IntPtr]$Window, [int]$Seconds = 3)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($watch.Elapsed.TotalSeconds -lt $Seconds) {
+        if (Test-TrayMenuDismissed -Window $Window) { return $watch.ElapsedMilliseconds }
+        Start-Sleep -Milliseconds 50
+    }
+    return $null
+}
+
+# Activate one item of an already open native tray menu and report exactly what
+# was observed. A menu closes only after an item is activated, so the dismissal
+# is the evidence that the activation reached the application. The synthetic
+# pointer click is attempted first because it is the user path. If the menu
+# ignores it, the same button messages are delivered to the menu window itself,
+# which still exercises the menu hit testing and the application's handler. A
+# menu that never dismisses is reported as not dispatched, never as a click.
 function Invoke-TrayMenuItem {
     param($Menu, [string]$Text)
+    $detail = [ordered]@{
+        found = $false
+        itemIndex = $null
+        itemId = $null
+        itemText = $null
+        hasRect = $false
+        menuVisible = $false
+        menuForeground = $false
+        foregroundPid = $null
+        method = $null
+        dispatched = $false
+        dismissMs = $null
+        physicalClickDismissed = $false
+        menuMessageDismissed = $false
+    }
+
     $items = @(Get-TrayMenuItems -Menu $Menu)
     $item = $items | Where-Object { $_.text -eq $Text } | Select-Object -First 1
     if ($null -eq $item) {
@@ -300,20 +359,49 @@ function Invoke-TrayMenuItem {
         $fallbackIndex = if ($Text -match 'Quit') { 1 } else { 0 }
         $item = $items | Where-Object { $_.index -eq $fallbackIndex } | Select-Object -First 1
     }
-    if ($null -eq $item -or -not $item.hasRect) { return $false }
-    $rect = $item.rect
-    [NativeTrayMenu]::LeftClick(
-        [int](($rect.Left + $rect.Right) / 2),
-        [int](($rect.Top + $rect.Bottom) / 2)
-    )
-    $null = Wait-Condition 2 {
-        [NativeTrayMenu]::FindWindow('#32768', $null) -eq [IntPtr]::Zero
+    if ($null -eq $item) { return $detail }
+    $detail.found = $true
+    $detail.itemIndex = $item.index
+    $detail.itemId = $item.id
+    $detail.itemText = [string]$item.text
+    $detail.hasRect = [bool]$item.hasRect
+    $detail.menuVisible = [NativeTrayMenu]::IsWindowVisible($Menu.window)
+    $foreground = [NativeTrayMenu]::GetForegroundWindow()
+    $detail.menuForeground = ($foreground -eq $Menu.window)
+    if ($foreground -ne [IntPtr]::Zero) {
+        $detail.foregroundPid = [NativeTrayMenu]::WindowProcessId($foreground)
     }
-    return $true
+    if (-not $detail.hasRect -or -not $detail.menuVisible) { return $detail }
+
+    $rect = $item.rect
+    $centerX = [int](($rect.Left + $rect.Right) / 2)
+    $centerY = [int](($rect.Top + $rect.Bottom) / 2)
+
+    [NativeTrayMenu]::SetCursorPos($centerX, $centerY) | Out-Null
+    [NativeTrayMenu]::LeftClick($centerX, $centerY)
+    $detail.dismissMs = Wait-TrayMenuDismissed -Window $Menu.window -Seconds 3
+    $detail.physicalClickDismissed = ($null -ne $detail.dismissMs)
+    if ($detail.physicalClickDismissed) {
+        $detail.method = 'physical-click'
+        $detail.dispatched = $true
+        return $detail
+    }
+
+    if ([NativeTrayMenu]::IsWindowVisible($Menu.window) -and
+        [NativeTrayMenu]::DispatchMenuClick($Menu.window, $centerX, $centerY)) {
+        $detail.dismissMs = Wait-TrayMenuDismissed -Window $Menu.window -Seconds 3
+        $detail.menuMessageDismissed = ($null -ne $detail.dismissMs)
+        if ($detail.menuMessageDismissed) {
+            $detail.method = 'menu-message'
+            $detail.dispatched = $true
+        }
+    }
+    return $detail
 }
 
 try {
-    $app = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView
+    $stderrPath = Join-Path $run.Artifacts 'tray-app-stderr.log'
+    $app = Start-OwnedApp -Exe $exePath -DataDir $run.Data -WebViewDir $run.WebView -StderrPath $stderrPath
     $windowUp = Wait-Condition 40 {
         $app.Refresh()
         if ($app.HasExited) { return $false }
@@ -328,6 +416,7 @@ try {
     $readyMs = $null
     $webviewsAfterReopen = 0
     $openMethod = $null
+    $openDispatch = $null
     $quitMethod = $null
     $script:trayIconCount = 0
 
@@ -354,10 +443,11 @@ try {
             }
         }
         $reopenWatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $clicked = Invoke-TrayMenuItem -Menu $menu -Text 'Open Dashboard'
-        if (-not $clicked) {
-            $failures.Add('native Open Dashboard item was not clickable')
-        } else {
+        $openDispatch = Invoke-TrayMenuItem -Menu $menu -Text 'Open Dashboard'
+        foreach ($evidence in @(Test-TrayItemDispatch -Dispatch $openDispatch -Name 'native Open Dashboard')) {
+            $failures.Add($evidence)
+        }
+        if ($openDispatch.dispatched) {
             $reopened = Wait-Condition 25 {
                 $app.Refresh()
                 if ($app.HasExited) { return $false }
@@ -399,20 +489,15 @@ try {
     $quitMenu = Open-TrayMenu -AppId $app.Id
     $quitMethod = $script:trayMenuMethod
     $quitMs = $null
+    $quitDispatch = $null
     if ($null -eq $quitMenu) {
         $failures.Add("native tray Quit menu did not open (stage $script:trayStage)")
     } else {
         $quitWatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $clicked = Invoke-TrayMenuItem -Menu $quitMenu -Text 'Quit System Doctor'
-        if (-not $clicked) {
-            $failures.Add('native Quit System Doctor item was not clickable')
-        } else {
-            $quitOk = Wait-Condition 15 { $app.HasExited }
+        $quitDispatch = Invoke-TrayMenuItem -Menu $quitMenu -Text 'Quit System Doctor'
+        if ($quitDispatch.dispatched) {
+            $null = Wait-Condition 15 { $app.HasExited }
             $quitMs = $quitWatch.ElapsedMilliseconds
-            if (-not $quitOk) { $failures.Add('native tray Quit did not exit within 15s') }
-            if ($quitOk -and $app.ExitCode -ne 0) {
-                $failures.Add("native tray Quit exited with $($app.ExitCode), expected 0")
-            }
         }
     }
 
@@ -420,6 +505,21 @@ try {
     $webviewsAfterQuit = @(Get-AppWebViewProcessIds).Count
     if (-not $webviewsGone -or $webviewsAfterQuit -ne 0) {
         $failures.Add("$webviewsAfterQuit WebView2 process(es) survived native Quit after 10s")
+    }
+
+    $leftRunningAfterQuit = ($null -ne $app -and -not $app.HasExited)
+    $quitExitCode = if ($null -ne $app -and $app.HasExited) { $app.ExitCode } else { $null }
+    $quitEventObserved = $null
+    if (Test-Path -LiteralPath $stderrPath) {
+        $stderrText = Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue
+        if ($stderrText) { $quitEventObserved = [bool]($stderrText -match 'shutdown-trace \d+ exit-begin') }
+    }
+    foreach ($evidence in @(Test-TrayQuitEvidence -Trial @{
+        quitDispatch = $quitDispatch
+        exited = (-not $leftRunningAfterQuit)
+        exitCode = $quitExitCode
+    })) {
+        $failures.Add($evidence)
     }
 
     $result = [ordered]@{
@@ -434,8 +534,17 @@ try {
         trayIconCandidates = $script:trayIconCount
         openMenuMethod = $openMethod
         quitMenuMethod = $quitMethod
+        pid = if ($null -ne $app) { $app.Id } else { $null }
+        processCreatedAt = if ($null -ne $app) { $app.StartTime.ToString('o') } else { $null }
         quitMs = $quitMs
-        quitExitCode = if ($null -ne $app -and $app.HasExited) { $app.ExitCode } else { $null }
+        quitExitCode = $quitExitCode
+        quitEventObserved = $quitEventObserved
+        quitMenuVisible = if ($null -ne $quitDispatch) { $quitDispatch.menuVisible } else { $null }
+        quitMenuForeground = if ($null -ne $quitDispatch) { $quitDispatch.menuForeground } else { $null }
+        quitForegroundPid = if ($null -ne $quitDispatch) { $quitDispatch.foregroundPid } else { $null }
+        quitDispatch = $quitDispatch
+        openDispatch = $openDispatch
+        leftRunningAfterQuit = $leftRunningAfterQuit
         webviewsAfterQuit = $webviewsAfterQuit
         failures = $failures
         passed = ($failures.Count -eq 0)

@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use doctor_core::investigation::InvestigationSession;
 use doctor_core::{HistoryPoint, MetricSample};
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,8 @@ struct StoreView {
     history: Vec<HistoryPoint>,
     recent: Vec<HistoryPoint>,
     status: StoreStatus,
+    sessions: Vec<InvestigationSession>,
+    session_note: Option<String>,
 }
 
 #[derive(Clone)]
@@ -98,6 +101,32 @@ impl StoreSender {
                 view.recent.remove(0);
             }
         }
+    }
+
+    /// Queue one bounded summary document for the store writer. Returns false
+    /// only when the writer is stopped or its queue cannot make room.
+    pub fn persist_session(&self, session: InvestigationSession) -> bool {
+        self.queue
+            .as_ref()
+            .is_some_and(|queue| queue.push_session(session))
+    }
+
+    /// The saved summaries loaded at startup and updated by the writer. This
+    /// never reads SQLite from the UI thread.
+    pub fn sessions(&self) -> Vec<InvestigationSession> {
+        self.view
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .sessions
+            .clone()
+    }
+
+    pub fn session_note(&self) -> Option<String> {
+        self.view
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .session_note
+            .clone()
     }
 
     pub fn snapshot(&self) -> StoreSnapshot {
@@ -166,7 +195,17 @@ pub fn start(
     let path = path.into();
     let config = config.sanitized();
     match Store::open(&path, config) {
-        Ok((store, open)) => {
+        Ok((mut store, open)) => {
+            let _ = store.prune_sessions(now_ms());
+            let loaded_sessions = store.load_sessions().unwrap_or_default();
+            let session_note = if loaded_sessions.corrupt > 0 {
+                Some(format!(
+                    "{} saved investigation summary could not be read and was ignored.",
+                    loaded_sessions.corrupt
+                ))
+            } else {
+                None
+            };
             let initial_history = store
                 .chart_points(now_ms(), CHART_POINTS)
                 .unwrap_or_default();
@@ -204,6 +243,8 @@ pub fn start(
                 history: initial_history,
                 recent: Vec::new(),
                 status,
+                sessions: loaded_sessions.sessions,
+                session_note,
             }));
             let queue = Arc::new(Queue::new(config.queue_capacity));
             let dropped = Arc::new(AtomicU64::new(0));
@@ -288,6 +329,8 @@ pub fn start(
                     history: Vec::new(),
                     recent: Vec::new(),
                     status,
+                    sessions: Vec::new(),
+                    session_note: None,
                 })),
                 dropped: Arc::new(AtomicU64::new(0)),
             };
@@ -310,6 +353,7 @@ fn writer_loop(
     _dropped: Arc<AtomicU64>,
 ) {
     let mut retry: Vec<PendingSample> = Vec::new();
+    let mut session_retry: Vec<InvestigationSession> = Vec::new();
     let mut retry_at = Instant::now();
     let mut last_prune = Instant::now();
     let mut last_captured = store.latest_captured_at().ok().flatten();
@@ -317,6 +361,34 @@ fn writer_loop(
 
     loop {
         let stopping = queue.is_stopped();
+
+        if !session_retry.is_empty() {
+            let now = Instant::now();
+            if now < retry_at {
+                if stopping {
+                    retry_at = now;
+                } else {
+                    queue.wait_for_change((retry_at - now).min(Duration::from_secs(1)));
+                    continue;
+                }
+            }
+            let mut still_failing = Vec::new();
+            for session in session_retry.drain(..) {
+                if let Err(error) = store.upsert_session(&session) {
+                    mark_paused(&view, &error, clock_rejected);
+                    still_failing.push(session);
+                }
+            }
+            session_retry = still_failing;
+            if !session_retry.is_empty() {
+                if stopping {
+                    break;
+                }
+                retry_at = Instant::now() + RETRY_AFTER;
+                continue;
+            }
+            refresh_sessions(&view, &store);
+        }
 
         if !retry.is_empty() {
             let now = Instant::now();
@@ -350,7 +422,37 @@ fn writer_loop(
             }
         }
 
-        let (batch, stopped) = queue.pop_batch(config.flush_samples, config.flush_interval);
+        // Session summaries are rare, ordered writes. Drain them before the
+        // sample batch so closing the dashboard cannot leave a transition
+        // waiting behind a full telemetry flush.
+        let (items, stopped) = queue.pop_batch(config.flush_samples, config.flush_interval);
+        let mut batch = Vec::new();
+        let mut sessions = Vec::new();
+        for item in items {
+            match item {
+                PendingItem::Sample(sample) => batch.push(sample),
+                PendingItem::Session(session) => sessions.push(*session),
+            }
+        }
+        let sessions_written = !sessions.is_empty();
+        for session in sessions {
+            if let Err(error) = store.upsert_session(&session) {
+                session_retry.push(session);
+                mark_paused(&view, &error, clock_rejected);
+            }
+        }
+        if !session_retry.is_empty() {
+            if stopping {
+                break;
+            }
+            retry_at = Instant::now() + RETRY_AFTER;
+            queue.wait_for_change(RETRY_AFTER.min(Duration::from_secs(1)));
+            continue;
+        }
+        if sessions_written {
+            let _ = store.prune_sessions(now_ms());
+            refresh_sessions(&view, &store);
+        }
         if !batch.is_empty() {
             let prepared = prepare(&batch, last_captured);
             let started = Instant::now();
@@ -485,6 +587,22 @@ fn mark_paused(view: &Arc<RwLock<StoreView>>, error: &StoreError, clock_rejected
     }
 }
 
+fn refresh_sessions(view: &Arc<RwLock<StoreView>>, store: &Store) {
+    if let Ok(load) = store.load_sessions()
+        && let Ok(mut view) = view.write()
+    {
+        view.sessions = load.sessions;
+        view.session_note = if load.corrupt > 0 {
+            Some(format!(
+                "{} saved investigation summary could not be read and was ignored.",
+                load.corrupt
+            ))
+        } else {
+            None
+        };
+    }
+}
+
 fn refresh_history(view: &Arc<RwLock<StoreView>>, store: &Store) {
     if let Ok(points) = store.chart_points(now_ms(), CHART_POINTS)
         && let Ok(mut view) = view.write()
@@ -505,6 +623,11 @@ struct PendingSample {
     interval_ms: u64,
 }
 
+enum PendingItem {
+    Sample(PendingSample),
+    Session(Box<InvestigationSession>),
+}
+
 struct Queue {
     state: Mutex<QueueState>,
     changed: Condvar,
@@ -512,7 +635,7 @@ struct Queue {
 }
 
 struct QueueState {
-    items: VecDeque<PendingSample>,
+    items: VecDeque<PendingItem>,
     stopped: bool,
 }
 
@@ -530,29 +653,57 @@ impl Queue {
 
     /// Returns `true` when an older item had to be dropped to make room.
     fn push(&self, item: PendingSample) -> bool {
+        let (accepted, dropped) = self.push_item(PendingItem::Sample(item), true);
+        if !accepted { true } else { dropped }
+    }
+
+    fn push_session(&self, session: InvestigationSession) -> bool {
+        self.push_item(PendingItem::Session(Box::new(session)), false)
+            .0
+    }
+
+    fn push_item(&self, item: PendingItem, can_drop_sample: bool) -> (bool, bool) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.stopped {
-            return true;
+            return (false, false);
         }
-        let dropped = state.items.len() >= self.capacity;
-        if dropped {
-            state.items.pop_front();
+        let mut dropped = false;
+        if state.items.len() >= self.capacity {
+            if can_drop_sample {
+                state.items.pop_front();
+                dropped = true;
+            } else if let Some(position) = state
+                .items
+                .iter()
+                .position(|queued| matches!(queued, PendingItem::Sample(_)))
+            {
+                state.items.remove(position);
+                dropped = true;
+            } else {
+                return (false, false);
+            }
         }
         state.items.push_back(item);
         self.changed.notify_one();
-        dropped
+        (true, dropped)
     }
 
-    fn pop_batch(&self, max: usize, wait: Duration) -> (Vec<PendingSample>, bool) {
+    fn pop_batch(&self, max: usize, wait: Duration) -> (Vec<PendingItem>, bool) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let deadline = Instant::now() + wait;
-        while state.items.len() < max && !state.stopped {
+        while state.items.len() < max
+            && !state.stopped
+            && !state
+                .items
+                .iter()
+                .any(|item| matches!(item, PendingItem::Session(_)))
+        {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -563,7 +714,7 @@ impl Queue {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state = next;
         }
-        let take = max.min(state.items.len());
+        let take = state.items.len().min(max);
         let batch = state.items.drain(..take).collect();
         (batch, state.stopped)
     }
@@ -633,8 +784,13 @@ mod tests {
         assert_eq!(queue.len(), 3);
         let (batch, _) = queue.pop_batch(3, Duration::from_millis(1));
         assert_eq!(batch.len(), 3);
-        assert_eq!(batch[0].sample.seq, 2);
-        assert_eq!(batch[2].sample.seq, 4);
+        match (&batch[0], &batch[2]) {
+            (PendingItem::Sample(first), PendingItem::Sample(last)) => {
+                assert_eq!(first.sample.seq, 2);
+                assert_eq!(last.sample.seq, 4);
+            }
+            _ => panic!("sample batch expected"),
+        }
     }
 
     #[test]

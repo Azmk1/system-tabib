@@ -400,3 +400,44 @@ Scope:
 - Arbitrary file deletion or bulk cleanup.
 - One-click optimisation bundles.
 - Running the app or a persistent component as administrator.
+
+### Phase 3C — Slowdown investigation sessions (implemented 2026-11-03; awaiting review)
+
+Capture a real slowdown with an explicit baseline/mark/end workflow, then compare
+the two windows from the existing samplers. The report separates available RAM,
+commit, total CPU, process private commit and working set; joins processes by PID
+plus creation time; distinguishes appeared/disappeared identities; and marks
+disk/paging evidence as missing rather than inventing it. Sessions survive
+dashboard close, are stored as bounded summaries (12 sessions, 30 days), and are
+marked interrupted across app restart. No new collector, termination, startup
+change, registry/service write, elevation or network telemetry.
+
+**Gate:**
+
+- State transitions handle start, mark, end, cancel, insufficient data,
+  interruption and baseline expiry; a second active session is refused.
+- Dashboard close/reopen and app restart preserve the correct state; a restart
+  cannot silently continue an active sampling window.
+- Comparison is deterministic and uses PID plus creation time; appeared processes
+  have a null baseline, never zero.
+- Missing samples, timestamp gaps, inaccessible rows and absent disk/paging
+  signals are explicit; CPU is normalized consistently.
+- Findings carry severity, confidence, both windows, metrics, identities,
+  limitations and a safe next step, and never assert causation.
+- Retention is bounded, corrupt metadata is skipped, and a failed write does not
+  take down the live session.
+- Focused/full tests, formatting, strict Clippy, frontend build, canonical release,
+  two 20-cycle lifecycle runs, tray, ten-minute closed-dashboard endurance,
+  harness self-test and a controlled real-machine session pass.
+
+### Phase 3D — Evidence depth and reviewed startup action (proposed)
+
+Add disk/paging counters only from a measured bounded source, publisher/signature
+verification and bounded Task Scheduler enumeration. If the evidence is strong
+enough, design one reviewed, reversible startup-management action behind the
+existing plan/consent/verify/audit boundary. Investigation findings stay
+observational and non-causal.
+
+**Gate:** every new counter has measured overhead and documented semantics;
+missing evidence is still explicit; the action is reversible, per-target, audited
+and cannot run without fresh consent.

@@ -17,7 +17,10 @@ mod writer;
 use std::path::PathBuf;
 
 pub use config::{CHART_POINTS, MAX_DB_BYTES, MAX_ROWS, RETENTION_MS, StoreConfig};
-pub use db::{InsertReport, PruneReport, SCHEMA_VERSION, Store, StoreError, StoreOpen, StoreStats};
+pub use db::{
+    InsertReport, PruneReport, SCHEMA_VERSION, SessionLoad, Store, StoreError, StoreOpen,
+    StoreStats,
+};
 pub use metrics::StoredSample;
 pub use writer::{StoreHandle, StoreSender, StoreSnapshot, StoreState, StoreStatus, start};
 

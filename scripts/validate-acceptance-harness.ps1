@@ -8,6 +8,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'spike-lib.ps1')
 . (Join-Path $PSScriptRoot 'acceptance-lib.ps1')
+. (Join-Path $PSScriptRoot 'tray-evidence.ps1')
 
 $failures = New-Object System.Collections.Generic.List[string]
 $checks = New-Object System.Collections.Generic.List[object]
@@ -107,6 +108,69 @@ foreach ($name in @('spike-lifecycle.ps1', 'tray-lifecycle.ps1', 'measure-spike.
     if ($text -match 'Stop-Process\s+-Id[^\r\n]*-Force') {
         $failures.Add("$name still force-terminates processes")
     }
+}
+
+# The tray trial must not pass unless the activation was observed to dismiss
+# the menu, the process exited and the exit code was read. This guards the
+# regression where an unverified synthetic click made a Quit that never reached
+# the application look like an application shutdown failure.
+$undispatched = Test-TrayQuitEvidence -Trial @{
+    quitDispatch = [ordered]@{ dispatched = $false; method = $null }
+    exited = $true
+    exitCode = 0
+    dispatchObserved = $false
+}
+$checks.Add([ordered]@{
+    check = 'tray Quit without an observed dispatch fails'
+    refused = ($undispatched.Count -gt 0)
+    message = ($undispatched -join '; ')
+})
+if ($undispatched.Count -eq 0) {
+    $failures.Add('tray evidence accepted a Quit that was never dispatched')
+}
+
+$survived = Test-TrayQuitEvidence -Trial @{
+    quitDispatch = [ordered]@{ dispatched = $true; method = 'menu-message' }
+    exited = $false
+    exitCode = $null
+    dispatchObserved = $true
+}
+$checks.Add([ordered]@{
+    check = 'tray Quit with a surviving process fails'
+    refused = [bool]($survived -match 'did not exit')
+    message = ($survived -join '; ')
+})
+if (-not ($survived -match 'did not exit')) {
+    $failures.Add('tray evidence accepted a surviving process')
+}
+
+$noMethod = Test-TrayQuitEvidence -Trial @{
+    quitDispatch = [ordered]@{ dispatched = $true; method = $null }
+    exited = $true
+    exitCode = 0
+}
+$checks.Add([ordered]@{
+    check = 'tray Quit without a recorded dispatch method fails'
+    refused = ($noMethod.Count -gt 0)
+    message = ($noMethod -join '; ')
+})
+if ($noMethod.Count -eq 0) {
+    $failures.Add('tray evidence accepted a dispatch with no recorded method')
+}
+
+$complete = Test-TrayQuitEvidence -Trial @{
+    quitDispatch = [ordered]@{ dispatched = $true; method = 'physical-click' }
+    exited = $true
+    exitCode = 0
+    dispatchObserved = $true
+}
+$checks.Add([ordered]@{
+    check = 'complete tray Quit trial passes'
+    refused = ($complete.Count -eq 0)
+    message = ($complete -join '; ')
+})
+if ($complete.Count -ne 0) {
+    $failures.Add('tray evidence rejected a complete Quit trial: ' + ($complete -join '; '))
 }
 
 $result = [ordered]@{

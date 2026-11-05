@@ -488,6 +488,10 @@ it sampling at 1 s?").
   `captured_at_ms < now − 24 h`, then enforce a hard 120 000-row cap oldest-first.
   The time window is the product promise; the row cap is the guarantee. The
   newest row is never deleted.
+- **Session retention:** at most 12 investigation summaries, 30-day metadata
+  retention, pruned on session writes and startup. A summary is one bounded JSON
+  document; raw observations are never persisted. Corrupt or unknown-version
+  documents are skipped and counted rather than failing the load.
 - **Storage ceiling:** SQLite’s per-connection `max_page_count` is set from a
   64 MiB budget. This is a hard stop, not a cleanup policy. Hitting it pauses
   writes and surfaces `history paused: <reason>`; the UI and rules keep running
@@ -513,6 +517,12 @@ it sampling at 1 s?").
   decision is written. It is a direct bounded small-file write, not an atomic
   replace; the normal restart path is tested, and a crash during the write can
   reset policy state (documented limitation).
+
+**Schema v3 (Phase 3C, 2026-11-03):** migration 3 adds
+`investigation_session(id TEXT PRIMARY KEY, started_at_ms INTEGER NOT NULL,`
+`updated_at_ms INTEGER NOT NULL, doc_json TEXT NOT NULL)`. It stores one bounded
+session summary per row, not observations. The current schema version is 3.
+Existing v2 metric storage and its measurements are unchanged.
 
 **Measured storage (2026-10-27, schema v2):** a 24 h fill at 1 Hz with 12 logical
 cores and six volumes is **20,156,416 B (19.22 MiB)** after checkpoint —
@@ -1487,3 +1497,97 @@ sorted by severity, rule id and title, then deduplicated.
 The analysis is synchronous and bounded by its inputs. There is no cancellation
 callback because there is no long-running operation; closing the dashboard clears
 the startup cache and the command has no background lifetime.
+
+## 21. Phase 3C — Slowdown investigation sessions (read-only, 2026-11-03)
+
+Phase 3C is a session layer over the existing samplers, not a second collector.
+It has two parts: a pure comparison/state engine in doctor-core::investigation,
+and a shell runtime in src-tauri/src/investigation.rs that owns the active
+session and persistence.
+
+### Ownership and lifetime
+
+The shell creates one InvestigationService beside the dashboard state. While a
+session is active, it receives the already-published system samples through
+observe_system and already-published process passes through a ProcessObserver.
+No sampler thread, timer or OS counter is added. Closing the dashboard only
+drops the webview; the service and the existing samplers remain in the tray
+process. Quitting saves an interrupted summary and stops cleanly.
+
+The active window is in memory. On restart, load reads saved summaries, and an
+active document left by a crash is rewritten as interrupted with its last known
+phase. It cannot resume sampling across process death, and the UI says so.
+
+### Session document and sampling
+
+An observation combines the freshest system sample (one-second cadence) with one
+process pass (five-second cadence). A system sample older than 15 s is rejected
+rather than borrowed; absent process data is represented as null, not zero. Each
+process row carries (pid, started_at_ms), name, CPU, private commit, working set
+and accessibility.
+
+The retained process rows per observation are the union of the top CPU,
+private-commit and working-set rows, capped at 24. Observations are capped at
+512. This bounds memory during a 300 s slowdown without pretending to retain the
+full process table.
+
+The engine splits observations at the mark, not by arrival time. Baseline and
+slowdown each carry their own start/end, observation count, gaps, available RAM,
+physical use, commit bytes/ratio, total CPU, private sum, working sum, appeared
+and disappeared identities, and missing-signal flags. Observations after a gap
+remain visible; the engine does not bridge a gap to manufacture sustained CPU.
+
+### Comparison and evidence
+
+Window summaries use the observations actually retained. Process deltas join on
+(pid, started_at_ms), so a reused PID is not the same process. A process with no
+baseline observation is appeared; its baseline stays null. A process absent from
+the slowdown is disappeared; this is not evidence that it exited voluntarily.
+CPU is normalized to one logical core, with machine share derived from the
+logical CPU count.
+
+The comparison does not add private commit, working sets, cache or kernel memory
+into physical RAM. It does not sum process CPU into the total. A high total CPU
+without a retained process lead is unattributed, not a guessed owner. Disk
+activity and hard-fault/paging counters are absent from the existing sample
+contract and are listed as missing evidence.
+
+Findings are deterministic and bounded. Each includes severity, confidence,
+baseline/slowdown references, metrics, affected identities, limitations and a
+safe next step. The vocabulary is observational: increased, appeared,
+associated. A process cannot be labelled the cause, malicious, unnecessary or
+safe to terminate. Severity and confidence are independently calibrated; a
+large delta with sparse or gapped evidence degrades confidence.
+
+### States and bounds
+
+- recording_baseline: minimum 20 s, user mark required, maximum 120 s.
+- recording_slowdown: minimum 20 s, maximum 300 s, then automatic completion.
+- completed: both windows met the minimum and a comparison exists.
+- insufficient: the session ended before the minimum evidence was available.
+- interrupted: the app quit or restarted before a clean end.
+- expired: the baseline maximum elapsed without a mark.
+
+A second active session is rejected. Commands validate the session id and phase,
+and analysis is a bounded pure function of the retained vectors. Cancellation
+discards the active window; persistence of a cancelled session is not attempted.
+
+### Persistence and retention
+
+Schema v3 adds investigation_session (id text primary key, started_at_ms,
+updated_at_ms, doc_json). The document is written on start, mark, end and
+interruption, not per observation. The existing store writer owns the connection,
+drains session jobs before metric batches, retries failures, and prunes after a
+successful session write. At most 12 summaries and 30 days of metadata are kept.
+WAL, the 64 MiB page cap, integrity checking and corrupt-file preservation are
+unchanged.
+
+### Verification shape
+
+The pure engine has tests for phase transitions, minimum/maximum bounds,
+PID-plus-creation-time identity, appeared/disappeared semantics, missing samples,
+gaps, CPU normalization, memory accounting, insufficient evidence, findings and
+caps. Store integration covers v2 to v3, round-trip, corrupt rows, pruning and
+queue priority. Shell tests cover observation assembly and interruption. A
+controlled PowerShell workload is used only for real-machine acceptance, then
+removed; it is not a product dependency.

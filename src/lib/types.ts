@@ -274,6 +274,7 @@ export interface DashboardState {
   store: StoreStatus;
   processes: ProcessDashboard;
   notifications: NotificationDashboard;
+  investigation: InvestigationDashboard;
 }
 
 export type ScanState = 'idle' | 'running' | 'complete' | 'cancelled' | 'failed';
@@ -1041,4 +1042,180 @@ export interface PerformanceReport {
   rulesEvaluated: number;
   status: HealthStatus;
   limitations: string[];
+}
+
+
+export type SessionState =
+  | 'recording_baseline'
+  | 'recording_slowdown'
+  | 'insufficient'
+  | 'completed'
+  | 'interrupted'
+  | 'expired';
+
+export interface SessionLimits {
+  minBaselineMs: number;
+  maxBaselineMs: number;
+  minSlowdownMs: number;
+  maxSlowdownMs: number;
+  maxSamples: number;
+  maxProcessesPerSample: number;
+  maxSavedSessions: number;
+  retentionMs: number;
+}
+
+export interface SessionWindow {
+  startedAtMs: number;
+  endedAtMs: number;
+  durationMs: number;
+  samples: number;
+  processSamples: number;
+  gaps: number;
+  maxGapMs: number;
+  contiguous: boolean;
+  cpuAvgPct: number | null;
+  cpuPeakPct: number | null;
+  usedAvgPct: number | null;
+  usedPeakPct: number | null;
+  availableAvgBytes: number | null;
+  availableMinBytes: number | null;
+  commitAvgBytes: number | null;
+  commitPeakBytes: number | null;
+  commitAvgPct: number | null;
+  privateAvgBytes: number | null;
+  workingAvgBytes: number | null;
+  processCountAvg: number;
+  deniedAvg: number;
+}
+
+export interface SessionWindowRef {
+  startedAtMs: number;
+  endedAtMs: number;
+  samples: number;
+  processSamples: number;
+  contiguous: boolean;
+}
+
+export interface ProcessIdentity {
+  pid: number;
+  startedAtMs: number;
+  name: string;
+}
+
+export interface ProcessDelta {
+  pid: number;
+  startedAtMs: number;
+  name: string;
+  baselineCpuAvgOneCorePct: number | null;
+  slowdownCpuAvgOneCorePct: number | null;
+  cpuChangeOneCorePct: number | null;
+  baselinePrivateCommittedBytes: number | null;
+  slowdownPrivateCommittedBytes: number | null;
+  privateChangeBytes: number | null;
+  baselineWorkingSetBytes: number | null;
+  slowdownWorkingSetBytes: number | null;
+  workingChangeBytes: number | null;
+  baselineObservations: number;
+  slowdownObservations: number;
+  appeared: boolean;
+  disappeared: boolean;
+  sustainedCpu: boolean;
+  transientCpu: boolean;
+  sustainedPrivateGrowth: boolean;
+  sustainedWorkingGrowth: boolean;
+}
+
+export interface SessionComparison {
+  availableChangeBytes: number | null;
+  usedChangePctPoints: number | null;
+  commitChangeBytes: number | null;
+  commitChangePctPoints: number | null;
+  cpuChangePctPoints: number | null;
+  cpuChangeCorePoints: number | null;
+  privateSumChangeBytes: number | null;
+  workingSumChangeBytes: number | null;
+  processDeltas: ProcessDelta[];
+  appearedProcesses: number;
+  disappearedProcesses: number;
+  churnProcesses: number;
+  sustainedCpuProcesses: number;
+  transientCpuProcesses: number;
+  unattributedCpu: boolean;
+  evidenceSufficient: boolean;
+}
+
+export interface SessionMetric {
+  metric: string;
+  unit: string;
+  baseline: number | null;
+  slowdown: number | null;
+  change: number | null;
+  note: string;
+}
+
+export interface SessionFinding {
+  ruleId: string;
+  severity: Severity;
+  confidence: Confidence;
+  title: string;
+  summary: string;
+  baseline: SessionWindowRef;
+  slowdown: SessionWindowRef;
+  metrics: SessionMetric[];
+  processes: ProcessIdentity[];
+  limitations: string[];
+  nextStep: string;
+}
+
+export interface InvestigationSession {
+  schemaVersion: number;
+  id: string;
+  startedAtMs: number;
+  markedAtMs: number | null;
+  endedAtMs: number | null;
+  updatedAtMs: number;
+  state: SessionState;
+  stateReason: string;
+  baseline: SessionWindow;
+  slowdown: SessionWindow;
+  comparison: SessionComparison;
+  findings: SessionFinding[];
+  limitations: string[];
+}
+
+export interface SessionSummary {
+  id: string;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  durationMs: number;
+  state: SessionState;
+  baselineSamples: number;
+  slowdownSamples: number;
+  availableChangeBytes: number | null;
+  cpuChangePctPoints: number | null;
+  topChangeName: string | null;
+  findingCount: number;
+}
+
+export interface InvestigationProgress {
+  id: string;
+  startedAtMs: number;
+  markedAtMs: number | null;
+  state: SessionState;
+  elapsedMs: number;
+  baselineElapsedMs: number;
+  baselineReady: boolean;
+  baselineSamples: number;
+  slowdownElapsedMs: number;
+  slowdownReady: boolean;
+  slowdownSamples: number;
+  totalSamples: number;
+}
+
+export interface InvestigationDashboard {
+  active: InvestigationProgress | null;
+  latest: InvestigationSession | null;
+  recent: SessionSummary[];
+  limits: SessionLimits;
+  message: string | null;
 }

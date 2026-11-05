@@ -1446,3 +1446,119 @@ high pressure; elevating the collector.
 
 **Consequences.** The report may say Attention on a machine with no actionable
 pressure, but it no longer overstates coverage.
+
+## ADR-064 — The shell owns the session; the core owns the comparison
+
+**Context.** A session spans dashboard close/reopen and must use the existing
+samplers without creating a second collector.
+
+**Decision.** doctor-core::investigation is a pure state/comparison engine.
+src-tauri/src/investigation.rs owns the active document, observes the existing
+system and process streams, and persists transitions. No new sampler thread.
+
+**Rejected:** a core service with its own timer; a browser-side session; a second
+process collector.
+
+**Consequences.** Comparison is deterministic and testable without Windows. The
+session survives dashboard close because the tray process owns it; quitting still
+interrupts it, as it must.
+
+## ADR-065 — Persist summaries, not raw session telemetry
+
+**Context.** A ten-minute session at process cadence could retain thousands of
+rows, competing with the 24 h metric budget and the 64 MiB ceiling.
+
+**Decision.** Store one bounded summary document per session at start, mark, end
+and interruption. Keep the active observation vectors in memory only, capped at
+512 observations and 24 process rows each.
+
+**Rejected:** persisting every process observation; reusing the metric-sample
+table; unbounded histories.
+
+**Consequences.** A restart preserves the report but cannot resume the window.
+The storage cost is one small row per session; raw evidence is intentionally lost
+when the process exits, which is stated in the UI limitations.
+
+## ADR-066 — Windows are split by the mark, identities by PID and creation time
+
+**Context.** Wall-clock polling and PID reuse can make a process look continuous
+when it is not, and can make a reused PID inherit another process baseline.
+
+**Decision.** The user mark splits observations; each window reports its own
+first/last timestamp and gaps. Process joins use (pid, started_at_ms). A process
+without a baseline is appeared with a null baseline, never zero.
+
+**Rejected:** PID-only joins; interpolating missing samples; treating a gap as
+sustained load.
+
+**Consequences.** Identity-safe comparisons and honest churn. A short-lived
+process can be missed at the five-second cadence, and the report says so.
+
+## ADR-067 — Findings are observational, including when the workload is obvious
+
+**Context.** The acceptance workload is a controlled PowerShell process, so it is
+tempting to call it the cause. Real slowdowns have many contributors.
+
+**Decision.** Findings may report memory pressure, process growth, unattributed
+CPU, churn and insufficient evidence. They always carry severity, confidence,
+both windows, metrics, identities, limitations and a safe next step. No finding
+claims causation or recommends termination.
+
+**Rejected:** causal language for the largest delta; a likely-culprit label; a
+one-click close suggestion.
+
+**Consequences.** The report can be less satisfying but remains defensible. A
+process that grew during the slowdown is a lead for the user investigation, not a
+verdict.
+
+## ADR-068 — Session jobs share the writer with explicit priority and retention
+
+**Context.** Session summaries are rare and user-visible; metric batches are
+frequent and lossy by design. A blocked metric queue must not lose a just-ended
+session.
+
+**Decision.** Session transitions are jobs in the existing writer queue, drained
+before metric batches, retried on failure and pruned after a successful write.
+The cap is 12 summaries and 30 days. The writer reports queue failure rather than
+blocking the UI.
+
+**Rejected:** a second SQLite writer; synchronous UI-thread writes; unbounded
+session history.
+
+**Consequences.** One connection and one WAL remain. A full database can still
+refuse a session write; the live session remains usable and the failure is shown.
+
+## ADR-069 — A tray trial needs observed activation, not an assumed click
+
+**Context.** A native tray Quit trial ended as a release blocker: the harness
+waited 15 s, recorded a null exit code and left the owned process running. The
+harness returned `clicked = true` after moving the pointer and clicking the
+recorded item rectangle, but it ignored whether the menu dismissed, so an
+activation that never reached the menu was indistinguishable from a click.
+
+**Diagnosis.** With dismissal verification the failing path shows the menu item
+never being activated; when the activation is delivered, the application's own
+shutdown chain completes in about 107 ms (`exit-begin` through `store-done`)
+and exits with code 0. A wrong trace-marker pattern
+(`shutdown-trace exit-begin` against the emitted
+`shutdown-trace <milliseconds> exit-begin`) briefly made delivered Quits look
+absent; it was corrected before any conclusion was recorded. The application's
+shutdown order was not changed and its timeout was not raised.
+
+**Decision.** A tray trial passes only when (a) the menu was observed to dismiss
+after the activation, (b) the process exited, and (c) the exit code was read as
+0. The harness first performs the user pointer click; if the menu ignores it, it
+delivers the same button messages to the menu window, which still exercises the
+menu hit testing and the application's handler. Every trial records the pid,
+creation time, menu method, visibility, foreground owner, item id, dispatch
+method, dismissal latency, exit code, exit latency and remaining WebView2
+processes. The rules live in `scripts/tray-evidence.ps1` and are asserted by
+the harness self-test, so an unverified activation can never pass again.
+
+**Rejected:** increasing the Quit timeout; retrying until a trial passes;
+terminating the leftover process; trusting the click return value.
+
+**Consequences.** A UI-automation failure can no longer be reported as an
+application shutdown failure, and a real shutdown defect can no longer hide
+behind a click the menu never received. A process left running by a failing
+trial is reported and stops the run; it is never killed.

@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use doctor_core::investigation::{InvestigationSession, MAX_SAVED_SESSIONS, SESSION_RETENTION_MS};
 use doctor_core::{CpuMetrics, DiskMetrics, HistoryPoint, MemoryMetrics, MetricSample};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 
@@ -23,7 +24,7 @@ use crate::codec::{
 use crate::config::{CHART_POINTS, StoreConfig};
 use crate::metrics::StoredSample;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const CPU_BRAND_KEY: &str = "telemetry.cpu_brand";
 
@@ -45,6 +46,17 @@ CREATE TABLE IF NOT EXISTS setting (
     value         TEXT NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );
+"#;
+
+const MIGRATION_3_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS investigation_session (
+    id            TEXT PRIMARY KEY,
+    started_at_ms  INTEGER NOT NULL,
+    updated_at_ms  INTEGER NOT NULL,
+    doc_json       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS investigation_session_updated
+    ON investigation_session(updated_at_ms DESC);
 "#;
 
 const MIGRATION_2_SCHEMA: &str = r#"
@@ -154,6 +166,12 @@ pub struct StoreOpen {
     pub schema_version: i64,
     pub next_seq: u64,
     pub recovered_from: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionLoad {
+    pub sessions: Vec<InvestigationSession>,
+    pub corrupt: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,6 +474,70 @@ impl Store {
         Ok(samples)
     }
 
+    /// Store only the bounded summary document. Raw session observations stay
+    /// in memory while the session is active; the on-disk row is metadata plus
+    /// the comparison needed to reopen the session.
+    pub fn upsert_session(&mut self, session: &InvestigationSession) -> Result<(), StoreError> {
+        let doc = serde_json::to_string(session)?;
+        self.conn.execute(
+            "INSERT INTO investigation_session (id, started_at_ms, updated_at_ms, doc_json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                 started_at_ms = excluded.started_at_ms,
+                 updated_at_ms = excluded.updated_at_ms,
+                 doc_json = excluded.doc_json",
+            params![
+                session.id,
+                session.started_at_ms as i64,
+                session.updated_at_ms as i64,
+                doc
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Corrupt or future-format documents are counted and skipped; one bad
+    /// summary must not prevent the rest of the saved history from loading.
+    pub fn load_sessions(&self) -> Result<SessionLoad, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT doc_json FROM investigation_session
+             ORDER BY updated_at_ms DESC, id ASC LIMIT ?1",
+        )?;
+        let rows = statement
+            .query_map(params![MAX_SAVED_SESSIONS as i64], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut load = SessionLoad::default();
+        for row in rows {
+            match serde_json::from_str::<InvestigationSession>(&row) {
+                Ok(session) if session.schema_version == 1 && !session.id.is_empty() => {
+                    load.sessions.push(session);
+                }
+                _ => load.corrupt += 1,
+            }
+        }
+        Ok(load)
+    }
+
+    /// Sessions are summaries, not raw telemetry. Keep the newest bounded set
+    /// and drop anything older than the stated metadata retention.
+    pub fn prune_sessions(&mut self, now_ms: u64) -> Result<(), StoreError> {
+        let cutoff = now_ms.saturating_sub(SESSION_RETENTION_MS);
+        self.conn.execute(
+            "DELETE FROM investigation_session WHERE updated_at_ms < ?1",
+            params![cutoff as i64],
+        )?;
+        self.conn.execute(
+            "DELETE FROM investigation_session WHERE id NOT IN (
+                 SELECT id FROM investigation_session
+                 ORDER BY updated_at_ms DESC, id ASC LIMIT ?1
+             )",
+            params![MAX_SAVED_SESSIONS as i64],
+        )?;
+        Ok(())
+    }
+
     pub fn latest_captured_at(&self) -> Result<Option<u64>, StoreError> {
         let value: Option<i64> = self
             .conn
@@ -551,7 +633,8 @@ fn migrate(conn: &Connection) -> Result<i64, StoreError> {
             "ALTER TABLE metric_sample_v2 RENAME TO metric_sample;
              CREATE INDEX metric_sample_time ON metric_sample(captured_at_ms);",
         )?;
-        transaction.execute("INSERT INTO schema_meta(version) VALUES (2)", [])?;
+        transaction.execute_batch(MIGRATION_3_SCHEMA)?;
+        transaction.execute("INSERT INTO schema_meta(version) VALUES (3)", [])?;
         transaction.commit()?;
         return Ok(SCHEMA_VERSION);
     }
@@ -573,6 +656,10 @@ fn migrate(conn: &Connection) -> Result<i64, StoreError> {
         // there would keep a migrated 64 MiB database above the 25 MiB target
         // until reuse, so compact once at the migration boundary.
         conn.execute_batch("VACUUM;")?;
+        version = 2;
+    }
+    if version < 3 {
+        migrate_v2_to_v3(conn)?;
     }
 
     Ok(SCHEMA_VERSION)
@@ -590,6 +677,14 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
         )
         .optional()?
         .is_some())
+}
+
+fn migrate_v2_to_v3(conn: &Connection) -> Result<(), StoreError> {
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute_batch(MIGRATION_3_SCHEMA)?;
+    transaction.execute("INSERT INTO schema_meta(version) VALUES (3)", [])?;
+    transaction.commit()?;
+    Ok(())
 }
 
 fn migrate_v1_to_v2(conn: &Connection) -> Result<(), StoreError> {

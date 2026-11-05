@@ -6,6 +6,7 @@ import { FindingsPanel, StatusPanel } from './components/Diagnostics';
 import { NotificationPanel } from './components/Notifications';
 import { ProcessPanel } from './components/Processes';
 import { PerformanceSection } from './components/Performance';
+import { InvestigationSection } from './components/Investigation';
 import { StorageSection } from './components/Storage';
 import { StartupSection } from './components/Startup';
 import { CpuPanel, DiskPanel, MemoryPanel } from './components/Telemetry';
@@ -36,7 +37,7 @@ export default function App() {
       )}
 
       <footer className="footer">
-        <span>System Doctor · Phase 3B · local history · read-only</span>
+        <span>System Doctor · Phase 3C · local history · read-only</span>
         <span>close → tray · quit stops monitoring · no network</span>
       </footer>
     </div>
@@ -99,6 +100,7 @@ function Dashboard({ state, error, pending, onChangeInterval, onRefresh }: Dashb
       </div>
 
       <ProcessSection processes={state.processes} />
+      <InvestigationSection investigation={state.investigation} onRefresh={onRefresh} />
       <PerformanceSection />
       <StartupSection />
       <StorageSection

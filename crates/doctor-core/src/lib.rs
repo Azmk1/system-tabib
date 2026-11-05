@@ -21,6 +21,7 @@ pub mod config;
 pub mod diagnosis;
 pub mod fixtures;
 pub mod history;
+pub mod investigation;
 pub mod metrics;
 pub mod notifications;
 pub mod performance;
@@ -53,8 +54,8 @@ pub use performance::{
 pub use processes::{
     MAX_COLLECTED_PROCESSES, PROCESS_HISTORY_POINTS, PROCESS_INTERVAL_MS, ProcessAccess,
     ProcessCollection, ProcessCollector, ProcessDashboard, ProcessEntry, ProcessHistoryPoint,
-    ProcessKey, ProcessMonitorConfig, ProcessMonitorHandle, ProcessSamplerStats, ProcessStatus,
-    SystemMemoryBreakdown,
+    ProcessKey, ProcessMonitorConfig, ProcessMonitorHandle, ProcessObserver, ProcessSamplerStats,
+    ProcessStatus, SystemMemoryBreakdown,
 };
 pub use service::{
     Collector, DashboardState, EngineInfo, MonitorHandle, ReportObserver, SampleObserver,
