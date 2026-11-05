@@ -2,7 +2,8 @@
 #
 # A trial may only pass when the menu activation was observed to dismiss the
 # menu (so the dispatch demonstrably reached the application), the process
-# exited, and the exit code was zero. These rules live in their own file so the
+# exited, the exit code was zero, and no owned WebView2 descendant remained.
+# These rules live in their own file so the
 # harness self-test can exercise them without launching the application. They
 # exist because an earlier harness reported `clicked = true` after a synthetic
 # pointer click that the menu never received, which made a Quit that never
@@ -36,6 +37,13 @@ function Test-TrayQuitEvidence {
         $failures += 'native tray Quit did not exit the application'
     } elseif ($Trial.exitCode -ne 0) {
         $failures += "native tray Quit exited with $($Trial.exitCode), expected 0"
+    }
+    # A missing count is not evidence of zero descendants. The harness must
+    # report the owned WebView2 count it observed after the process exited.
+    if ($null -eq $Trial.webviewsRemaining) {
+        $failures += 'native tray Quit did not report remaining WebView2 descendants'
+    } elseif ([int]$Trial.webviewsRemaining -ne 0) {
+        $failures += "$($Trial.webviewsRemaining) WebView2 descendant(s) survived native tray Quit"
     }
     return $failures
 }

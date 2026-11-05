@@ -78,6 +78,27 @@ foreach ($id in @(Get-Process -Name 'msedgewebview2' -ErrorAction SilentlyContin
     }
 }
 
+# A tracked process whose live creation time no longer matches its record must
+# not be controlled. The bounded child is launched by this self-test and is
+# allowed to finish on its own; it is never signalled.
+$bounded = Start-Process -FilePath 'powershell.exe' `
+    -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 8') `
+    -PassThru -WindowStyle Hidden
+$boundedRecord = Register-OwnedProcess -Process $bounded -Role 'self-test'
+$boundedRecord.CreationUtcTicks = $boundedRecord.CreationUtcTicks + 1
+$null = Test-Refused 'identity-changed owned process' {
+    Stop-OwnedProcess -Process $bounded
+}
+$boundedExited = $bounded.WaitForExit(20000)
+$checks.Add([ordered]@{
+    check = 'identity test process finished naturally'
+    refused = $boundedExited
+    message = if ($boundedExited) { 'exited on its own' } else { 'still running and left untouched' }
+})
+if (-not $boundedExited) {
+    $failures.Add('identity test process did not finish naturally; it was left untouched')
+}
+
 $outside = [System.IO.Path]::GetFullPath((Join-Path $env:TEMP 'system-doctor-foreign-data'))
 $null = Test-Refused 'unexpected application-data location' {
     Set-AcceptanceEnvironment -DataDir $outside
@@ -88,6 +109,10 @@ $null = Test-Refused 'tampered environment isolation' {
     Assert-AppDataIsolation -DataDir $run.Data
 }
 $env:LOCALAPPDATA = $run.Data
+
+$null = Test-Refused 'path outside the run directory' {
+    Assert-RunPath -Path (Join-Path $env:TEMP 'system-doctor-foreign-file')
+}
 
 $null = Test-Refused 'irreversible purge action' {
     Assert-NoPurgeAction -Action 'purgeExecuteRaw'
@@ -110,6 +135,23 @@ foreach ($name in @('spike-lifecycle.ps1', 'tray-lifecycle.ps1', 'measure-spike.
     }
 }
 
+# The controlled slowdown acceptance must not carry a termination fallback for
+# either the host or its workload. A survivor is a recorded failure instead.
+$sessionText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'acceptance-session.mjs') -Raw
+$terminationPatterns = @('\.kill\(', 'process\.kill', 'taskkill', 'TerminateProcess', 'Stop-Process', 'SIGKILL', 'SIGTERM')
+$terminationHits = @($terminationPatterns | Where-Object { $sessionText -match $_ })
+$checks.Add([ordered]@{
+    check = 'controlled session acceptance has no termination fallback'
+    refused = ($terminationHits.Count -eq 0)
+    message = if ($terminationHits.Count -eq 0) { 'none found' } else { 'found: ' + ($terminationHits -join ', ') }
+})
+if ($terminationHits.Count -ne 0) {
+    $failures.Add('acceptance-session.mjs still contains: ' + ($terminationHits -join ', '))
+}
+if ($sessionText -notmatch 'no forced termination was attempted') {
+    $failures.Add('acceptance-session.mjs does not record a surviving process as a failure')
+}
+
 # The tray trial must not pass unless the activation was observed to dismiss
 # the menu, the process exited and the exit code was read. This guards the
 # regression where an unverified synthetic click made a Quit that never reached
@@ -118,6 +160,7 @@ $undispatched = Test-TrayQuitEvidence -Trial @{
     quitDispatch = [ordered]@{ dispatched = $false; method = $null }
     exited = $true
     exitCode = 0
+    webviewsRemaining = 0
     dispatchObserved = $false
 }
 $checks.Add([ordered]@{
@@ -133,6 +176,7 @@ $survived = Test-TrayQuitEvidence -Trial @{
     quitDispatch = [ordered]@{ dispatched = $true; method = 'menu-message' }
     exited = $false
     exitCode = $null
+    webviewsRemaining = 0
     dispatchObserved = $true
 }
 $checks.Add([ordered]@{
@@ -148,6 +192,7 @@ $noMethod = Test-TrayQuitEvidence -Trial @{
     quitDispatch = [ordered]@{ dispatched = $true; method = $null }
     exited = $true
     exitCode = 0
+    webviewsRemaining = 0
 }
 $checks.Add([ordered]@{
     check = 'tray Quit without a recorded dispatch method fails'
@@ -162,6 +207,7 @@ $complete = Test-TrayQuitEvidence -Trial @{
     quitDispatch = [ordered]@{ dispatched = $true; method = 'physical-click' }
     exited = $true
     exitCode = 0
+    webviewsRemaining = 0
     dispatchObserved = $true
 }
 $checks.Add([ordered]@{
@@ -171,6 +217,35 @@ $checks.Add([ordered]@{
 })
 if ($complete.Count -ne 0) {
     $failures.Add('tray evidence rejected a complete Quit trial: ' + ($complete -join '; '))
+}
+
+$descendants = Test-TrayQuitEvidence -Trial @{
+    quitDispatch = [ordered]@{ dispatched = $true; method = 'physical-click' }
+    exited = $true
+    exitCode = 0
+    webviewsRemaining = 2
+}
+$checks.Add([ordered]@{
+    check = 'tray Quit with WebView2 descendants fails'
+    refused = [bool]($descendants -match 'survived')
+    message = ($descendants -join '; ')
+})
+if (-not ($descendants -match 'survived')) {
+    $failures.Add('tray evidence accepted remaining WebView2 descendants')
+}
+
+$unrecorded = Test-TrayQuitEvidence -Trial @{
+    quitDispatch = [ordered]@{ dispatched = $true; method = 'physical-click' }
+    exited = $true
+    exitCode = 0
+}
+$checks.Add([ordered]@{
+    check = 'tray Quit without a WebView2 count fails'
+    refused = ($unrecorded.Count -gt 0)
+    message = ($unrecorded -join '; ')
+})
+if ($unrecorded.Count -eq 0) {
+    $failures.Add('tray evidence accepted a trial with no WebView2 count')
 }
 
 $result = [ordered]@{

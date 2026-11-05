@@ -116,7 +116,12 @@ public static class NativeTrayMenu {
 }
 
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
-$outPath = Join-Path $run.Artifacts (Split-Path -Leaf $Out)
+$outPath = if ([System.IO.Path]::IsPathRooted($Out)) {
+    [System.IO.Path]::GetFullPath($Out)
+} else {
+    Join-Path $run.Artifacts (Split-Path -Leaf $Out)
+}
+$null = New-Item -ItemType Directory -Path (Split-Path -Parent $outPath) -Force
 
 $existing = Get-Process -Name 'system-doctor' -ErrorAction SilentlyContinue
 if ($existing) {
@@ -501,11 +506,8 @@ try {
         }
     }
 
-    $webviewsGone = Wait-Condition 10 { @(Get-AppWebViewProcessIds).Count -eq 0 }
+    $null = Wait-Condition 10 { @(Get-AppWebViewProcessIds).Count -eq 0 }
     $webviewsAfterQuit = @(Get-AppWebViewProcessIds).Count
-    if (-not $webviewsGone -or $webviewsAfterQuit -ne 0) {
-        $failures.Add("$webviewsAfterQuit WebView2 process(es) survived native Quit after 10s")
-    }
 
     $leftRunningAfterQuit = ($null -ne $app -and -not $app.HasExited)
     $quitExitCode = if ($null -ne $app -and $app.HasExited) { $app.ExitCode } else { $null }
@@ -518,6 +520,7 @@ try {
         quitDispatch = $quitDispatch
         exited = (-not $leftRunningAfterQuit)
         exitCode = $quitExitCode
+        webviewsRemaining = $webviewsAfterQuit
     })) {
         $failures.Add($evidence)
     }

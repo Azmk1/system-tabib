@@ -5,8 +5,10 @@
  * It launches the release host with an isolated LOCALAPPDATA/WebView2 profile,
  * runs the user workflow through the real Tauri commands, and creates a bounded
  * PowerShell workload (about 192 MiB and one logical core) only after the
- * slowdown is marked. The workload is an owned child and is stopped at the end;
- * the app is never terminated by name.
+ * slowdown is marked. The workload stops through a control file or its bounded
+ * natural completion, and the host is only ever stopped through its own Quit
+ * command. Nothing is forcibly terminated: a process that survives is recorded
+ * as a failure and left untouched.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -27,8 +29,20 @@ const webviewDir = path.join(runRoot, 'WebView2');
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(webviewDir, { recursive: true });
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
+const controlPath = path.join(runRoot, 'workload-stop.flag');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const psLiteral = (value) => `'${String(value).replace(/'/g, "''")}'`;
+
+async function waitChildExit(child, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) return true;
+    await sleep(200);
+  }
+  return child.exitCode !== null;
+}
+
 const app = spawn(exe, [], {
   env: {
     ...process.env,
@@ -152,13 +166,20 @@ try {
   result.markedAt = new Date().toISOString();
 
   // The controlled workload starts only after the user-visible mark. It is
-  // bounded to 192 MiB and roughly one logical core for 55 seconds.
+  // bounded to 192 MiB and roughly one logical core for 55 seconds, and it also
+  // stops when the harness writes the control file. The control file is the
+  // cooperative channel; the workload is never signalled or terminated.
   const script = [
+    `$stop=${psLiteral(controlPath)};`,
     '$end=(Get-Date).AddSeconds(55);',
     '$buffer=New-Object byte[] 201326592;',
     '$i=0;',
-    'while((Get-Date) -lt $end){$i++; if(($i % 2000000) -eq 0){$buffer[0]=1}};',
-    'Start-Sleep -Seconds 1;',
+    'while((Get-Date) -lt $end){',
+    '$i++;',
+    'if(($i % 250000) -eq 0){ if(Test-Path -LiteralPath $stop){ break } }',
+    'if(($i % 2000000) -eq 0){ $buffer[0]=1 }',
+    '};',
+    'Start-Sleep -Milliseconds 200;',
   ].join(' ');
   workload = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     stdio: 'ignore',
@@ -232,19 +253,36 @@ try {
     result.quit = false;
   }
 } finally {
-  if (workload && workload.exitCode === null) {
-    workload.kill();
-    await sleep(400);
-  }
   if (socket) socket.close();
-  if (app.exitCode === null) {
-    app.kill();
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      if (app.exitCode !== null) break;
-      await sleep(250);
+  // Cooperative workload stop through the control file. A workload that does
+  // not observe it is reported and left to finish its own bounded run.
+  if (workload) {
+    if (workload.exitCode !== null) {
+      result.workload = { pid: workload.pid, completedNaturally: true, leftRunning: false };
+    } else {
+      const stopWatch = Date.now();
+      fs.writeFileSync(controlPath, 'stop');
+      const stopped = await waitChildExit(workload, 15_000);
+      result.workload = {
+        pid: workload.pid,
+        stoppedCooperatively: stopped,
+        waitedMs: Date.now() - stopWatch,
+        leftRunning: !stopped,
+      };
+      if (!stopped) {
+        result.failures.push(
+          `controlled workload pid ${workload.pid} did not stop cooperatively; it was left running and no forced termination was attempted`,
+        );
+      }
     }
-    if (app.exitCode === null) result.failures.push('owned app process still running after cleanup');
   }
+  if (app.exitCode === null) {
+    result.appLeftRunning = true;
+    result.failures.push(
+      `owned app process ${app.pid} was still running after quit_app; it was left untouched and no forced termination was attempted`,
+    );
+  }
+  result.passed = result.failures.length === 0;
   result.finishedAt = new Date().toISOString();
   fs.writeFileSync(outPath, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));

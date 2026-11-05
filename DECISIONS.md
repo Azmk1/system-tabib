@@ -1562,3 +1562,45 @@ terminating the leftover process; trusting the click return value.
 application shutdown failure, and a real shutdown defect can no longer hide
 behind a click the menu never received. A process left running by a failing
 trial is reported and stops the run; it is never killed.
+
+## ADR-070 — Phase 3C acceptance has no termination fallback
+
+**Context.** ADR-057 removed forced termination from `Stop-OwnedProcess`, but the
+Phase 3C controlled session still called Node's `kill()` on its workload and, if
+Quit failed, on the application. The tray rule accepted a trial without proving
+that owned WebView2 descendants were gone, and the five-trial evidence was
+produced by a temporary script that was not committed. A failed graceful
+shutdown could therefore still be hidden by a forced one, and the standard
+Phase 3C gate had no single entry point.
+
+**Decision.**
+
+- The controlled workload stops through a control file written by the harness,
+  with its existing 55 s bound as natural completion. It is never signalled. A
+  workload that does not stop within 15 s is recorded as a failure and left
+  running.
+- The application is only asked to Quit through its own `quit_app` command. A
+  host that is still running after that request is recorded as a failure and
+  left untouched.
+- A tray trial passes only when the activation dismissed the menu, the process
+  exited, the exit code is 0, and the observed owned-WebView2 count is 0. A
+  missing count fails; it is not read as zero.
+- `scripts/acceptance-phase3c.ps1` is the standard gate: it runs the safety
+  self-test, N native tray trials and the controlled session, and re-applies
+  `scripts/tray-evidence.ps1` to every trial rather than trusting a child
+  script's verdict. A trial that leaves the host running stops further trials.
+- The self-test statically rejects termination primitives in the session script
+  and exercises an identity-changed owned process, a surviving process, an
+  undispatched activation, a missing descendant count and a path outside the
+  run.
+
+**Rejected:** terminating only the harness's own children; adding a longer Quit
+timeout; retrying until a trial passes; treating a missing WebView2 sample as
+zero; trusting the child's `passed` field alone.
+
+**Consequences.** A hung process now blocks acceptance and is left for manual
+review instead of being cleaned up. A workload that ignores the control file
+adds at most a 15 s wait and is reported. The evidence rules are executable and
+tested without launching the application. The crash and irreversible-purge
+harnesses still terminate processes deliberately; they are fault-injection
+acceptance for recovery, not Phase 3C shutdown, and are not part of this gate.

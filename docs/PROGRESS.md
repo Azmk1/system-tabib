@@ -114,9 +114,70 @@ the comparison separates available RAM, commit and per-process change.
 
 Add disk/paging counters only with a measured, bounded source and clear sampling
 semantics; add verified publisher/signature evidence and bounded Task Scheduler
-enumeration; then consider a reviewed, reversible startup-management action. The
-next milestone must keep the observation/action boundary and the non-causal
+enumeration; then consider a reviewed, reversible startup-management action.The next milestone must keep the observation/action boundary and the non-causal
 language.
+
+## Phase 3C.1 — Acceptance safety hardening (2026-11-05)
+
+Phase 3C acceptance still contained the last forced-termination path. The
+controlled session called Node's `kill()` on its workload and, after a failed
+Quit, on the application, so a surviving process could be cleaned up instead of
+failing the gate. The tray evidence stopped at exit code 0 and did not require
+the owned WebView2 descendants to be gone, and the five-trial evidence came from
+a temporary script that was not committed.
+
+### Safety changes
+
+- The controlled workload now stops through a control file written inside its
+  run directory. Its 55 s bound remains as natural completion. The harness waits
+  up to 15 s for the cooperative stop; a workload that does not stop is a
+  recorded failure and is left running.
+- The application is only asked to Quit through `quit_app`. A host still running
+  afterwards is recorded (`appLeftRunning`) and left untouched. There is no
+  termination fallback, by handle or by name.
+- `Test-TrayQuitEvidence` now requires the observed owned-WebView2 count to be
+  present and zero. A missing count fails instead of being read as zero.
+- `scripts/acceptance-phase3c.ps1` is the standard gate: safety self-test, five
+  native tray trials, then the controlled session. It re-applies the evidence
+  rule to every trial and stops further trials if one leaves the host running.
+  Tray results are written to explicit files, so a warning cannot corrupt the
+  parsed evidence.
+- The harness self-test now has 23 checks, including a static scan that rejects
+  termination primitives in the session script, an identity-changed owned
+  process that finishes naturally, a path outside the run, a surviving process,
+  a WebView2 survivor and a missing descendant count.
+
+### Verified results
+
+| Gate | Result |
+|---|---|
+| Harness self-test | 23 checks, 0 failures |
+| Phase 3C gate | passed: self-test + 5/5 native tray trials + controlled session |
+| Native tray trials | 5/5: physical click dismissed the menu, Quit 78–313 ms, exit 0, 0 owned WebView2 descendants, no host left running |
+| Controlled session | completed: 22.0 s baseline (4 samples), 27.0 s slowdown (5 samples); available RAM −1,912,832 B; commit +250,328,883 B; total CPU +6.07 percentage points; PowerShell workload +267,284,480 B private, +77,246,464 B working set, 99.54 pp of one core; 2 findings; comparison rendered; workload stopped cooperatively in 4.9 s; Quit exit 0 |
+| Focused tests | 16 passed: 12 core investigation, 2 store round-trip/retention, 2 shell assembly/order |
+| Full Rust workspace | 288 passed, 2 ignored live probes, 0 failed |
+| Formatting / strict Clippy | clean |
+| Frontend | typecheck clean; production build 351.70 kB JS / 42.50 kB CSS (gzip 98.82 / 7.74 kB) |
+
+No application runtime code changed, so the canonical release was not rebuilt
+and the ADR-069 lifecycle and endurance results remain the latest evidence for
+the same binary (5,826,048 B, SHA-256
+`0f72fd635854c19e8612b39f8620debc5f47b2b659a6950ff70831482bd1165f`). The gate
+ran against that binary.
+
+### Remaining limits
+
+- The synthetic pointer click remains unreliable for a callback-opened menu; the
+  harness falls back to menu messages and records which method worked.
+- A process that survives Quit is deliberately left running. The gate reports it
+  and stops; recovery is manual, by design.
+- The cooperative workload channel is polled during its CPU loop; the observed
+  stop took 4.9 s, inside the 15 s bound.
+- The crash and irreversible-purge harnesses still terminate processes as
+  deliberate fault injection; they are outside the Phase 3C acceptance gate and
+  were not run here.
+
 
 ## Phase 3B — Performance impact and memory-pressure analysis (2026-11-03)
 
